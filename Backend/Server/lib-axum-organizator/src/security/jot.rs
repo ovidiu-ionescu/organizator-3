@@ -66,7 +66,7 @@ impl User {
         &self.id.0
     }
     pub fn into_id(self) -> String {
-      self.id.0
+        self.id.0
     }
 }
 impl From<Claims> for User {
@@ -292,13 +292,17 @@ mod tests {
         assert!(claims.long_term);
         assert!(claims.exp >= now + long_lifetime - 2);
 
-        let refreshed = jot.validate_token(&jot.refresh_token(&token).unwrap()).unwrap();
+        let refreshed = jot
+            .validate_token(&jot.refresh_token(&token).unwrap())
+            .unwrap();
         assert!(refreshed.long_term);
         assert!(refreshed.exp >= now + long_lifetime - 2);
 
         // A session token stays a session token, and a token minted before this claim existed
         // reads as one too. Only the long one carries a cookie age.
-        let session = jot.validate_token(&jot.generate_token("admin", &[]).unwrap()).unwrap();
+        let session = jot
+            .validate_token(&jot.generate_token("admin", &[]).unwrap())
+            .unwrap();
         assert!(!session.long_term);
         assert!(session.exp < now + long_lifetime);
         assert_eq!(jot.cookie_age(true), Some(long_lifetime));

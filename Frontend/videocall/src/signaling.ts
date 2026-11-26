@@ -1,3 +1,4 @@
+import { log_debug, log_info, log_warn } from "./log";
 import { encode_client_message, parse_server_message } from "./protocol";
 import type { ClientMessage, ServerMessage } from "./protocol";
 
@@ -28,6 +29,7 @@ export class Signaling {
   ) {}
 
   connect(): void {
+    log_debug("opening signaling socket", { url: this.url });
     const socket = new WebSocket(this.url);
     this.socket = socket;
     this.opened = false;
@@ -35,26 +37,43 @@ export class Signaling {
 
     socket.onopen = () => {
       this.opened = true;
+      log_info("signaling socket open");
     };
 
     socket.onmessage = (event) => {
-      if (typeof event.data !== "string") return;
+      if (typeof event.data !== "string") {
+        log_warn("ignored a non-text signaling frame", { type: typeof event.data });
+        return;
+      }
       const message = parse_server_message(event.data);
-      if (message !== null) this.handlers.on_message(message);
+      if (message !== null) {
+        this.handlers.on_message(message);
+      } else {
+        log_warn("ignored an unreadable signaling frame", { bytes: event.data.length });
+      }
     };
 
     socket.onclose = (event) => {
       this.socket = null;
       if (this.closed_on_purpose) {
+        log_debug("signaling socket closed on purpose");
         this.closed_on_purpose = false;
         return;
       }
+      log_debug("signaling socket closed", {
+        was_open: this.opened,
+        code: event.code,
+        reason: event.reason,
+      });
       this.handlers.on_close(this.opened, event.code, event.reason);
     };
   }
 
   send(message: ClientMessage): boolean {
-    if (this.socket === null || this.socket.readyState !== WebSocket.OPEN) return false;
+    if (this.socket === null || this.socket.readyState !== WebSocket.OPEN) {
+      log_debug("signaling send skipped; socket not open", { type: message.type });
+      return false;
+    }
     this.socket.send(encode_client_message(message));
     return true;
   }

@@ -38,7 +38,7 @@ use lib_axum_organizator::security::jot::{ExpiredToken, Jot, User};
 
 mod settings;
 
-use settings::{Settings, TurnSettings};
+use settings::{Settings, StunSettings, TurnSettings};
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
@@ -82,13 +82,16 @@ struct ParticipantInfo {
     screen: bool,
 }
 
-/// One relay the browser may use. The shape is `RTCIceServer`, with the credential issued by
-/// coturn's REST scheme rather than a static password.
+/// One ICE server the browser may use, in the `RTCIceServer` shape. A STUN entry has no
+/// credentials; the TURN entry's credential is issued by coturn's REST scheme rather than being
+/// a static password.
 #[derive(Clone, Debug, Serialize)]
 struct IceServer {
     urls: Vec<String>,
-    username: String,
-    credential: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -185,15 +188,18 @@ async fn main() {
 
     let settings = Settings::new();
     info!("Starting videocall service on {}", settings.api_ip());
+    info!(
+        "Settings: max_participants={} chat_max_chars={} allowed_origins={:?}",
+        settings.max_participants, settings.chat_max_chars, settings.allowed_origins
+    );
 
-    let turn_secret = std::env::var("TURN_SHARED_SECRET")
-        .ok()
-        .filter(|secret| !secret.is_empty());
+    let turn_secret = load_turn_secret(&settings.turn);
     if settings.turn.urls.is_empty() {
         info!("No TURN server configured; calls use STUN only");
     } else if turn_secret.is_none() {
         warn!(
-            "TURN urls are configured but TURN_SHARED_SECRET is not set; TURN will not be offered"
+            "TURN urls are configured but no secret was found (TURN_SHARED_SECRET or systemd credential '{}'); TURN will not be offered",
+            settings.turn.secret_name
         );
     } else {
         info!(
@@ -251,8 +257,18 @@ async fn load_jot(settings: &Settings) -> Jot {
     }
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(json!({"status": "ok"}))
+async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let rooms = state.rooms.lock().expect("rooms lock poisoned");
+    let room_sizes: serde_json::Map<String, serde_json::Value> = rooms
+        .iter()
+        .map(|(id, room)| (id.clone(), json!(room.participants.len())))
+        .collect();
+    let participants: usize = rooms.values().map(|room| room.participants.len()).sum();
+    Json(json!({
+        "status": "ok",
+        "participants": participants,
+        "rooms": room_sizes,
+    }))
 }
 
 /// The browser sends its origin on the WebSocket handshake. With a configured list, only those
@@ -291,13 +307,14 @@ async fn ws_handler(
     let user = match authenticate(&headers, &state.jot) {
         Ok(user) => user,
         Err(reason) => {
-            debug!("Refused a WebSocket: {reason}");
+            info!("Refused a WebSocket: {reason}");
             return (StatusCode::UNAUTHORIZED, reason).into_response();
         }
     };
     let room_id = match Uuid::parse_str(&room_id) {
         Ok(id) => id.to_string(),
         Err(_) => {
+            warn!("Refused a WebSocket: room id is not a UUID");
             return (StatusCode::BAD_REQUEST, "Room id must be a UUID").into_response();
         }
     };
@@ -325,6 +342,7 @@ async fn handle_socket(
     let (tx, mut rx) = mpsc::unbounded_channel();
 
     if let Err(JoinError::Full) = join_room(&state, &room_id, info, tx.clone()) {
+        warn!("Room {room_id} is full; refusing the WebSocket");
         let full = ServerMessage::Error {
             message: "The room is full".to_string(),
         };
@@ -373,8 +391,8 @@ async fn handle_socket(
         }
     }
 
+    debug!("Participant {self_id} closed the socket in room {room_id}");
     leave_room(&state, &room_id, self_id);
-    info!("Participant {self_id} left room {room_id}");
 }
 
 async fn send_message(
@@ -428,10 +446,17 @@ fn join_room(
             let _ = participant.tx.send(joined.clone());
         }
     }
-    let ice_servers = turn_ice_servers(
+    let ice_servers = ice_servers(
+        &state.settings.stun,
         &state.settings.turn,
         state.turn_secret.as_deref(),
         &info.name,
+    );
+    debug!(
+        "Welcoming {} with {} participant(s) and {} ICE server(s)",
+        info.id,
+        everyone.len(),
+        ice_servers.len()
     );
     let _ = tx.send(ServerMessage::Welcome {
         self_id: info.id,
@@ -439,7 +464,12 @@ fn join_room(
         participants: everyone,
         ice_servers,
     });
-    info!("Participant {} joined room {room_id}", info.id);
+    info!(
+        "Participant {} ({}) joined room {room_id}; {} participant(s) now",
+        info.id,
+        info.name,
+        room.participants.len()
+    );
     Ok(())
 }
 
@@ -457,7 +487,12 @@ fn leave_room(state: &AppState, room_id: &str, self_id: Uuid) {
     }
     if room.participants.is_empty() {
         rooms.remove(room_id);
-        debug!("Room {room_id} is empty and has been removed");
+        info!("Room {room_id} is empty and has been removed");
+    } else {
+        info!(
+            "Participant {self_id} left room {room_id}; {} participant(s) remain",
+            room.participants.len()
+        );
     }
 }
 
@@ -471,39 +506,60 @@ fn handle_text(
     let message: ClientMessage = match serde_json::from_str(text) {
         Ok(message) => message,
         Err(e) => {
+            warn!("Invalid message from {from} in room {room_id}: {e}");
             send_error(self_tx, format!("Invalid message: {e}"));
             return;
         }
     };
 
     match message {
-        ClientMessage::Offer { to, sdp } => send_to(
-            state,
-            room_id,
-            to,
-            ServerMessage::Offer { from, sdp },
-            self_tx,
-        ),
-        ClientMessage::Answer { to, sdp } => send_to(
-            state,
-            room_id,
-            to,
-            ServerMessage::Answer { from, sdp },
-            self_tx,
-        ),
-        ClientMessage::IceCandidate { to, candidate } => send_to(
-            state,
-            room_id,
-            to,
-            ServerMessage::IceCandidate { from, candidate },
-            self_tx,
-        ),
+        ClientMessage::Offer { to, sdp } => {
+            debug!(
+                "Offer from {from} to {to} in room {room_id} ({} bytes of SDP)",
+                sdp.len()
+            );
+            send_to(
+                state,
+                room_id,
+                to,
+                ServerMessage::Offer { from, sdp },
+                self_tx,
+            );
+        }
+        ClientMessage::Answer { to, sdp } => {
+            debug!(
+                "Answer from {from} to {to} in room {room_id} ({} bytes of SDP)",
+                sdp.len()
+            );
+            send_to(
+                state,
+                room_id,
+                to,
+                ServerMessage::Answer { from, sdp },
+                self_tx,
+            );
+        }
+        ClientMessage::IceCandidate { to, candidate } => {
+            debug!("ICE candidate from {from} to {to} in room {room_id}");
+            send_to(
+                state,
+                room_id,
+                to,
+                ServerMessage::IceCandidate { from, candidate },
+                self_tx,
+            );
+        }
         ClientMessage::Chat { text } => handle_chat(state, room_id, from, &text, self_tx),
         ClientMessage::State {
             audio,
             video,
             screen,
-        } => handle_state(state, room_id, from, audio, video, screen, self_tx),
+        } => {
+            debug!(
+                "State from {from} in room {room_id}: audio={audio} video={video} screen={screen}"
+            );
+            handle_state(state, room_id, from, audio, video, screen, self_tx);
+        }
     }
 }
 
@@ -516,14 +572,20 @@ fn send_to(
 ) {
     let rooms = state.rooms.lock().expect("rooms lock poisoned");
     let Some(room) = rooms.get(room_id) else {
+        warn!("Cannot relay to {to}: room {room_id} is gone");
         send_error(self_tx, "The room is gone");
         return;
     };
     let Some(target) = room.participants.get(&to) else {
+        warn!("Cannot relay to {to}: participant has left room {room_id}");
         send_error(self_tx, "That participant has left");
         return;
     };
-    let _ = target.tx.send(message);
+    if target.tx.send(message).is_err() {
+        warn!("Could not queue a relayed message for {to} in room {room_id}");
+    } else {
+        debug!("Relayed a message to {to} in room {room_id}");
+    }
 }
 
 fn handle_chat(
@@ -535,9 +597,15 @@ fn handle_chat(
 ) {
     let text = text.trim();
     if text.is_empty() {
+        debug!("Ignored an empty chat message from {from} in room {room_id}");
         return;
     }
-    if text.chars().count() > state.settings.chat_max_chars {
+    let chars = text.chars().count();
+    if chars > state.settings.chat_max_chars {
+        warn!(
+            "Rejected a {chars}-character chat message from {from}; the limit is {}",
+            state.settings.chat_max_chars
+        );
         send_error(self_tx, "That message is too long");
         return;
     }
@@ -548,8 +616,14 @@ fn handle_chat(
         return;
     };
     let Some(sender) = room.participants.get(&from) else {
+        debug!("Chat from {from} dropped: the sender is no longer in room {room_id}");
         return;
     };
+    debug!(
+        "Chat from {from} ({}) in room {room_id}: {chars} chars to {} participant(s)",
+        sender.info.name,
+        room.participants.len()
+    );
     let message = ServerMessage::Chat {
         from,
         name: sender.info.name.clone(),
@@ -576,6 +650,7 @@ fn handle_state(
         return;
     };
     let Some(sender) = room.participants.get_mut(&from) else {
+        debug!("State from {from} dropped: the sender is no longer in room {room_id}");
         return;
     };
     sender.info.audio = audio;
@@ -593,9 +668,9 @@ fn handle_state(
 }
 
 fn send_error(tx: &mpsc::UnboundedSender<ServerMessage>, message: impl Into<String>) {
-    let _ = tx.send(ServerMessage::Error {
-        message: message.into(),
-    });
+    let message = message.into();
+    debug!("Sending an error to the client: {message}");
+    let _ = tx.send(ServerMessage::Error { message });
 }
 
 fn millis_now() -> u64 {
@@ -605,15 +680,99 @@ fn millis_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// The TURN shared secret. `TURN_SHARED_SECRET` is the explicit override; otherwise the
+/// systemd credential named by `turn.secret_name` is read the same way the database services
+/// read `postgres_password`. A deployment can use either, or both (the environment wins).
+fn load_turn_secret(turn: &TurnSettings) -> Option<String> {
+    if let Ok(secret) = std::env::var("TURN_SHARED_SECRET") {
+        let secret = secret.trim().to_string();
+        if !secret.is_empty() {
+            info!("TURN shared secret loaded from TURN_SHARED_SECRET");
+            return Some(secret);
+        }
+    }
+    if turn.secret_name.is_empty() {
+        return None;
+    }
+
+    match lib_axum_organizator::settings::get_secret(&turn.secret_name) {
+        Ok(secret) => {
+            let secret = secret.trim().to_string();
+            if secret.is_empty() {
+                return None;
+            }
+            if std::env::var_os("SECRET_OVERRIDE_PATH").is_some() {
+                info!(
+                    "TURN shared secret '{}' read from SECRET_OVERRIDE_PATH",
+                    turn.secret_name
+                );
+            } else {
+                info!(
+                    "TURN shared secret '{}' read from the systemd credentials directory",
+                    turn.secret_name
+                );
+            }
+            Some(secret)
+        }
+        Err(_) => None,
+    }
+}
+
 /// The coturn REST credential: `username` is the expiry followed by the participant, and the
 /// credential is base64(HMAC-SHA1(secret, username)). Coturn checks both, so the browser gets a
 /// password that is useless after the expiry and this service never hands out the real secret.
-fn turn_ice_servers(turn: &TurnSettings, secret: Option<&str>, user: &str) -> Vec<IceServer> {
-    let Some(secret) = secret else {
-        return Vec::new();
+/// The ICE servers the browser should use: the configured STUN servers, the STUN side of every
+/// plain TURN URL, and the relay itself with a short-lived REST credential.
+///
+/// The STUN servers are returned even when no relay is configured, or when its secret is
+/// missing: they are the deployment's own fallback and need no TURN authentication. With both
+/// lists empty the result is empty, and the browser gathers host candidates only — the page has
+/// nothing of its own to fall back to.
+fn ice_servers(
+    stun: &StunSettings,
+    turn: &TurnSettings,
+    secret: Option<&str>,
+    user: &str,
+) -> Vec<IceServer> {
+    let mut stun_urls: Vec<String> = stun
+        .urls
+        .iter()
+        .filter(|url| is_stun_url(url))
+        .cloned()
+        .collect();
+
+    let mut turn_urls = Vec::new();
+    for url in &turn.urls {
+        if is_stun_url(url) {
+            stun_urls.push(url.clone());
+        } else if url.starts_with("turn:") || url.starts_with("turns:") {
+            turn_urls.push(url.clone());
+            // coturn is a STUN server on its TURN port too; the browser should not have to ask
+            // a third party for its own public address when a relay is configured.
+            if let Some(derived) = stun_url_from_turn(url) {
+                stun_urls.push(derived);
+            }
+        }
+    }
+    stun_urls.sort();
+    stun_urls.dedup();
+
+    let mut servers = Vec::new();
+    if !stun_urls.is_empty() {
+        servers.push(IceServer {
+            urls: stun_urls,
+            username: None,
+            credential: None,
+        });
+    }
+
+    // A relay URL without a secret cannot authenticate an allocation, so it is not offered.
+    // The configured STUN servers above still are.
+    let Some(secret) = secret.filter(|value| !value.is_empty()) else {
+        return servers;
     };
-    if turn.urls.is_empty() || secret.is_empty() {
-        return Vec::new();
+    if turn_urls.is_empty() {
+        return servers;
     }
 
     let ttl = if turn.ttl_seconds == 0 {
@@ -623,11 +782,28 @@ fn turn_ice_servers(turn: &TurnSettings, secret: Option<&str>, user: &str) -> Ve
     };
     let username = format!("{}:{user}", millis_now() / 1000 + ttl);
     let credential = turn_credential(secret, &username);
-    vec![IceServer {
-        urls: turn.urls.clone(),
-        username,
-        credential,
-    }]
+
+    servers.push(IceServer {
+        urls: turn_urls,
+        username: Some(username),
+        credential: Some(credential),
+    });
+    servers
+}
+
+fn is_stun_url(url: &str) -> bool {
+    url.starts_with("stun:") || url.starts_with("stuns:")
+}
+
+/// `turn:host:port?transport=udp` also serves STUN on the same UDP port. A `turns:` URL is TLS,
+/// where browsers do not reliably speak plain STUN, so only plain `turn:` URLs are reused.
+fn stun_url_from_turn(url: &str) -> Option<String> {
+    let authority = url.strip_prefix("turn:")?;
+    let authority = authority.split('?').next().unwrap_or(authority).trim();
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some(format!("stun:{authority}"))
 }
 
 fn turn_credential(secret: &str, username: &str) -> String {
@@ -792,21 +968,100 @@ mod tests {
         );
 
         let settings = TurnSettings {
-            urls: vec!["turns:turn.example.test:5349?transport=tcp".to_string()],
+            urls: vec![
+                "turn:turn.example.test:3478?transport=udp".to_string(),
+                "turns:turn.example.test:5349?transport=tcp".to_string(),
+            ],
             ttl_seconds: 60,
+            secret_name: "turn-secret".to_string(),
         };
-        let servers = turn_ice_servers(&settings, Some("secret"), "alice");
-        assert_eq!(servers.len(), 1);
-        assert!(servers[0].username.ends_with(":alice"));
-        assert_eq!(servers[0].credential.len(), 28);
-        assert_eq!(servers[0].urls, settings.urls);
-        let json = serde_json::to_value(&servers[0]).unwrap();
-        assert_eq!(json["urls"], serde_json::json!(settings.urls));
-        assert!(json["username"].is_string());
-        assert_eq!(json["credential"], servers[0].credential);
+        let servers = ice_servers(&StunSettings::default(), &settings, Some("secret"), "alice");
+        assert_eq!(servers.len(), 2);
 
-        assert!(turn_ice_servers(&settings, None, "alice").is_empty());
-        assert!(turn_ice_servers(&TurnSettings::default(), Some("secret"), "alice").is_empty());
+        let stun = servers
+            .iter()
+            .find(|server| server.username.is_none())
+            .expect("a STUN entry");
+        assert_eq!(stun.urls, vec!["stun:turn.example.test:3478"]);
+        let stun_json = serde_json::to_value(stun).unwrap();
+        assert!(stun_json.get("username").is_none());
+        assert!(stun_json.get("credential").is_none());
+
+        let relay = servers
+            .iter()
+            .find(|server| server.username.is_some())
+            .expect("a TURN entry");
+        assert!(relay.username.as_deref().unwrap().ends_with(":alice"));
+        assert_eq!(relay.credential.as_deref().unwrap().len(), 28);
+        assert_eq!(relay.urls, settings.urls);
+        let json = serde_json::to_value(relay).unwrap();
+        assert_eq!(json["urls"], serde_json::json!(settings.urls));
+        assert_eq!(json["username"], relay.username.as_deref().unwrap());
+        assert_eq!(json["credential"], relay.credential.as_deref().unwrap());
+
+        // Without a secret the relay is not offered, but coturn's STUN side still is: it needs
+        // no authentication, and it is a better public address than none at all.
+        let stun_only = ice_servers(&StunSettings::default(), &settings, None, "alice");
+        assert_eq!(stun_only.len(), 1);
+        assert_eq!(stun_only[0].urls, vec!["stun:turn.example.test:3478"]);
+        assert!(stun_only[0].username.is_none());
+
+        assert!(
+            ice_servers(
+                &StunSettings::default(),
+                &TurnSettings::default(),
+                Some("secret"),
+                "alice"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn configured_stun_servers_do_not_depend_on_turn() {
+        let stun = StunSettings {
+            urls: vec![
+                "stun:stun.example.test:19302".to_string(),
+                "stun:turn.example.test:3478".to_string(),
+                "not-a-stun-url".to_string(),
+            ],
+        };
+        let turn = TurnSettings {
+            urls: vec!["turn:turn.example.test:3478?transport=udp".to_string()],
+            ttl_seconds: 60,
+            secret_name: "turn-secret".to_string(),
+        };
+
+        // With no secret there is no relay, but the configured STUN servers are still handed
+        // out: they are what keeps a call possible when TURN authentication is broken.
+        let servers = ice_servers(&stun, &turn, None, "alice");
+        assert_eq!(servers.len(), 1);
+        assert_eq!(
+            servers[0].urls,
+            vec!["stun:stun.example.test:19302", "stun:turn.example.test:3478"]
+        );
+        assert!(servers[0].username.is_none());
+
+        // With a secret, the URL derived from turn is the same entry, not a duplicate.
+        let servers = ice_servers(&stun, &turn, Some("secret"), "alice");
+        assert_eq!(servers.len(), 2);
+        assert_eq!(
+            servers[0].urls,
+            vec!["stun:stun.example.test:19302", "stun:turn.example.test:3478"]
+        );
+        assert_eq!(servers[1].urls, turn.urls);
+        assert!(servers[1].username.is_some());
+
+        // Nothing configured means nothing is contacted.
+        assert!(
+            ice_servers(
+                &StunSettings::default(),
+                &TurnSettings::default(),
+                Some("secret"),
+                "alice"
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -815,6 +1070,7 @@ mod tests {
         state.settings.turn = TurnSettings {
             urls: vec!["turn:turn.example.test:3478?transport=udp".to_string()],
             ttl_seconds: 60,
+            secret_name: "turn-secret".to_string(),
         };
         state.turn_secret = Some("secret".to_string());
 
@@ -830,10 +1086,19 @@ mod tests {
 
         match rx.try_recv().unwrap() {
             ServerMessage::Welcome { ice_servers, .. } => {
-                assert_eq!(ice_servers.len(), 1);
-                assert!(ice_servers[0].username.ends_with(":alice"));
-                assert!(!ice_servers[0].credential.is_empty());
-                assert_eq!(ice_servers[0].urls, state.settings.turn.urls);
+                assert_eq!(ice_servers.len(), 2);
+                let stun = ice_servers
+                    .iter()
+                    .find(|server| server.username.is_none())
+                    .expect("a STUN entry");
+                assert_eq!(stun.urls, vec!["stun:turn.example.test:3478"]);
+                let relay = ice_servers
+                    .iter()
+                    .find(|server| server.username.is_some())
+                    .expect("a TURN entry");
+                assert!(relay.username.as_deref().unwrap().ends_with(":alice"));
+                assert!(!relay.credential.as_deref().unwrap().is_empty());
+                assert_eq!(relay.urls, state.settings.turn.urls);
             }
             _ => panic!("the first message was not a welcome"),
         }

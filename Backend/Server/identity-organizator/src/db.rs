@@ -38,7 +38,7 @@ pub async fn update_password(
     debug!("Updating password for user 「{username}」, requester is 「{requester}」");
     let begin_statement = client.prepare_cached("BEGIN").await?;
     let begin_future = client.execute(&begin_statement, &[]);
-  
+
     let set_requester = client
         .prepare_cached(include_str!("sql/set_requester.sql"))
         .await?;
@@ -55,11 +55,16 @@ pub async fn update_password(
     let commit_statement = client.prepare_cached("COMMIT").await?;
     let commit_future = client.execute(&commit_statement, &[]);
 
-    let (_b, u, rows, _c) = try_join!(begin_future, set_requester_future, stmt_future, commit_future)?;
+    let (_b, u, rows, _c) = try_join!(
+        begin_future,
+        set_requester_future,
+        stmt_future,
+        commit_future
+    )?;
     let user_id = u.get::<_, i32>(0);
     debug!("Requester user id {user_id}");
     if rows != 1 {
-      return Err(format!("Wrong number of database rows affected {rows}").into());
+        return Err(format!("Wrong number of database rows affected {rows}").into());
     }
 
     Ok(())

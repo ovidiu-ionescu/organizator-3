@@ -24,9 +24,25 @@ pub struct Settings {
     /// Browser origins allowed to open the WebSocket. An empty list disables the check, which is
     /// what local tests use; the deployed file names the origins.
     pub allowed_origins: Vec<String>,
-    /// The relay browsers may fall back to. Empty means STUN only.
+    /// The relay browsers may fall back to. Empty means no relay.
     pub turn: TurnSettings,
+    /// STUN servers returned to the browser in addition to the ones derived from the relay.
+    /// Empty means the browser gets no STUN server from this service.
+    pub stun: StunSettings,
     pub security: SecurityConfig,
+}
+
+/// The STUN servers the service hands to the browser.
+///
+/// The page has no built-in ICE servers: whatever is not listed here or derived from `[turn]
+/// urls` is never contacted. A deployment that wants a public fallback for when its own relay is
+/// unreachable names one here; leaving the list empty keeps every request on the deployment's
+/// own infrastructure.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct StunSettings {
+    /// `stun:` or `stuns:` URLs, exactly as the browser should use them.
+    pub urls: Vec<String>,
 }
 
 /// The TURN server the signaling service tells browsers about.
@@ -44,6 +60,9 @@ pub struct TurnSettings {
     /// How long an issued credential lives. A call's ICE allocations are what use it; a day is
     /// long enough that a long call does not lose its relay, and short enough to be disposable.
     pub ttl_seconds: u64,
+    /// The systemd credential (or `SECRET_OVERRIDE_PATH` file) holding the coturn shared secret.
+    /// `TURN_SHARED_SECRET` in the environment still wins when both are present.
+    pub secret_name: String,
 }
 
 impl Default for TurnSettings {
@@ -51,6 +70,7 @@ impl Default for TurnSettings {
         Self {
             urls: Vec::new(),
             ttl_seconds: 86400,
+            secret_name: "turn-secret".to_string(),
         }
     }
 }
@@ -63,6 +83,7 @@ impl Default for Settings {
             chat_max_chars: 2000,
             allowed_origins: Vec::new(),
             turn: TurnSettings::default(),
+            stun: StunSettings::default(),
             security: SecurityConfig::default(),
         }
     }
@@ -116,6 +137,10 @@ mod tests {
             [turn]
             urls = ["turns:turn.example.test:5349?transport=tcp"]
             ttl_seconds = 7200
+            secret_name = "custom-turn-secret"
+
+            [stun]
+            urls = ["stun:stun.example.test:3478"]
 
             [security]
             public_key_url = "http://localhost:8080/public"
@@ -131,9 +156,16 @@ mod tests {
             vec!["turns:turn.example.test:5349?transport=tcp"]
         );
         assert_eq!(settings.turn.ttl_seconds, 7200);
+        assert_eq!(settings.turn.secret_name, "custom-turn-secret");
+        assert_eq!(settings.stun.urls, vec!["stun:stun.example.test:3478"]);
         assert_eq!(
             settings.security.public_key_url.as_deref(),
             Some("http://localhost:8080/public")
         );
+    }
+
+    #[test]
+    fn the_turn_secret_name_has_a_default() {
+        assert_eq!(TurnSettings::default().secret_name, "turn-secret");
     }
 }

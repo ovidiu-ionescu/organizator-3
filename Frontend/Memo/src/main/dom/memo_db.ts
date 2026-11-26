@@ -4,23 +4,19 @@
  * Handles all indexedDB interaction
  */
 
-import {
-  Memo,
-  ServerMemo,
-  MemoTitle,
-  ServerMemoReply,
-  CacheMemo,
-  AccessTime,
-  UpdateMemoLogic,
-  GenericReject,
-  IdName,
+import type {
+    AccessTime,
+    CacheMemo,
+    Memo,
+    MemoTitle,
+    ServerMemoReply
 } from "./memo_interfaces.js";
 
+import konsole from "./console_log.js";
 import * as events from "./events.js";
 import * as memo_processing from "./memo_processing.js";
-import {wasm_ready} from "./wasm.js";
-import konsole from "./console_log.js";
-import {diff} from "./memo_processing.js";
+import { diff } from "./memo_processing.js";
+import { wasm_ready } from "./wasm.js";
 
 export const DBName = "MemoDatabase";
 
@@ -124,7 +120,7 @@ const prepare_db_if_needed = (request: IDBOpenDBRequest) => {
     konsole.log("Request onupgradeneeded", event);
     const db = (event.target as IDBOpenDBRequest).result;
 
-    let old_version = event.oldVersion ? event.oldVersion : 0;
+    const old_version = event.oldVersion ? event.oldVersion : 0;
     if (old_version < 1) {
       konsole.log("Create an objectStore for this database");
       const memo_store = db.createObjectStore("memo", { keyPath: "id" });
@@ -305,7 +301,6 @@ export const save_memo_after_fetching_from_server = async (
     await raw_write_memo(transaction, cache_memo);
     return with_dirty(cache_memo);
   }
-  debugger
 
   if(has_server_text_changed) {
     if(!cached_memo?.server?.text) {

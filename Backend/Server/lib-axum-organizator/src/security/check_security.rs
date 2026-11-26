@@ -83,7 +83,10 @@ pub enum JwtStatus {
     Ok,
     /// The token was refreshed: the new one, and whether the login asked to be remembered. The
     /// cookie the middleware sets has to keep that distinction alive.
-    Grace { token: String, long_term: bool },
+    Grace {
+        token: String,
+        long_term: bool,
+    },
     Expired,
     Invalid,
     NotFound,
@@ -127,7 +130,10 @@ pub fn check_jwt_header(request: &mut Request, jot: &Jot) -> JwtStatus {
                 let long_term = claims.long_term;
                 if let Ok(new_token) = jot.generate_token_for(&claims.sub, &temp, long_term) {
                     request.extensions_mut().insert(User::from(claims));
-                    JwtStatus::Grace { token: new_token, long_term }
+                    JwtStatus::Grace {
+                        token: new_token,
+                        long_term,
+                    }
                 } else {
                     JwtStatus::Error("Failed to refresh token".to_string())
                 }

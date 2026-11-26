@@ -2,6 +2,7 @@ import { fetch_me, go_to_login } from "./auth";
 import { CallSession } from "./call";
 import type { Me } from "./call";
 import { el } from "./dom";
+import { log_error, log_info } from "./log";
 import { show_lobby } from "./lobby";
 import { room_id_from_input } from "./room";
 
@@ -11,6 +12,7 @@ import { room_id_from_input } from "./room";
  * call is left.
  */
 export async function start(root: HTMLElement): Promise<void> {
+  log_info("app starting", { page: window.location.href });
   root.replaceChildren(el("p", "boot", "Checking your session…"));
 
   const me = await fetch_me();
@@ -19,6 +21,7 @@ export async function start(root: HTMLElement): Promise<void> {
       go_to_login();
       return;
     case "error":
+      log_error("app could not start", me.message);
       show_boot_error(root, me.message);
       return;
     case "ok": {
@@ -26,6 +29,7 @@ export async function start(root: HTMLElement): Promise<void> {
       const requested = room_id_from_input(
         new URLSearchParams(window.location.search).get("room") ?? "",
       );
+      log_info("lobby ready", { user: display.name, requested_room: requested });
       show_lobby_for(root, display, requested, null);
       return;
     }
@@ -43,6 +47,7 @@ function show_lobby_for(
     requested_room,
     notice,
     on_join: (room_id) => {
+      log_info("joining room", { room_id });
       const session = new CallSession({
         root,
         me,

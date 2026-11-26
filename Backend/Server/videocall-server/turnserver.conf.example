@@ -19,7 +19,9 @@ tls-listening-port=5349
 
 # REST credentials: the videocall service computes username/credential from this same secret.
 # Generate it once with: openssl rand -hex 32
-# Put the same value in /etc/videocall-server/turn.env as TURN_SHARED_SECRET=…
+# Give the same value to videocall-server as TURN_SHARED_SECRET in /etc/videocall-server/turn.env,
+# or as a systemd credential named by [turn] secret_name in settings.toml (turn-secret by
+# default) through LoadCredentialEncrypted.
 use-auth-secret
 static-auth-secret=REPLACE_WITH_A_LONG_RANDOM_SECRET
 realm=organizator.ro

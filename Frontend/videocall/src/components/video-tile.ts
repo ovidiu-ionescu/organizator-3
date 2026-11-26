@@ -1,4 +1,5 @@
 import { el, initial } from "../dom";
+import { log_warn } from "../log";
 import { describe_quality } from "../quality";
 import type { Quality } from "../quality";
 
@@ -49,7 +50,14 @@ export class VideoTile extends HTMLElement {
   set stream(value: MediaStream | null) {
     if (this.video.srcObject === value) return;
     this.video.srcObject = value;
-    if (value !== null) void this.video.play().catch(() => undefined);
+    if (value !== null) {
+      void this.video.play().catch((error: unknown) => {
+        log_warn("video element could not play", {
+          name: error instanceof Error ? error.name : "unknown",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
   }
 
   set label(value: string) {

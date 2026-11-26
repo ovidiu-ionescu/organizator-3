@@ -1,3 +1,4 @@
+import { log_debug, log_info, log_warn } from "./log";
 import type { ClientIceCandidate, ClientMessage, IceServerConfig } from "./protocol";
 import { classify_quality } from "./quality";
 import type { Quality } from "./quality";
@@ -8,18 +9,14 @@ import type { Quality } from "./quality";
  * The service is a mesh of browsers: each participant holds one RTCPeerConnection per other
  * participant, and the service only relays the SDP and ICE that set them up. Nobody sends media
  * through the server, which also means there is no TURN server here: two participants behind
- * symmetric NATs may not be able to connect. A deployment that needs that adds a TURN server and
- * puts it in ICE_SERVERS.
+ * symmetric NATs may not be able to connect. Any TURN or STUN server the call should use comes
+ * from the service's welcome, which in turn takes it from its settings; this page names no ICE
+ * server of its own.
  *
  * Who offers is decided once, by the newcomer: the welcome it receives lists everybody already
  * in the room, so it offers to each of them. Everybody else waits for the offer of a participant
  * that has just joined. That removes the glare two simultaneous offers would cause.
  */
-
-const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
-];
 
 const QUALITY_POLL_MS = 3000;
 
@@ -45,7 +42,8 @@ export class PeerMesh {
   private self_id: string | null = null;
   /** The video track every peer sends: the camera, or a screen while one is shared. */
   private outgoing_video: MediaStreamTrack | null;
-  private ice_servers: RTCIceServer[] = DEFAULT_ICE_SERVERS;
+  /** Empty until the welcome arrives: an unknown deployment gets no third-party servers. */
+  private ice_servers: RTCIceServer[] = [];
 
   constructor(
     private readonly local_stream: MediaStream | null,
@@ -56,11 +54,17 @@ export class PeerMesh {
   }
 
   /**
-   * The relays and STUN servers from the welcome. The service sends fresh, short-lived TURN
-   * credentials on every join; they are merged with the defaults already in the page.
+   * The STUN and TURN servers from the welcome, exactly as sent. The service adds fresh,
+   * short-lived TURN credentials and a STUN URL for the same coturn instance on every join, and
+   * takes any other STUN server from its own settings. This page has no built-in list: an empty
+   * welcome means host candidates only, not a silent call to a third party.
    */
   set_ice_servers(servers: readonly IceServerConfig[]): void {
-    this.ice_servers = [...DEFAULT_ICE_SERVERS, ...servers];
+    this.ice_servers = [...servers];
+    log_info(
+      "ICE servers configured",
+      this.ice_servers.map((server) => server.urls),
+    );
   }
 
   /**
@@ -70,6 +74,10 @@ export class PeerMesh {
    */
   async use_video_track(track: MediaStreamTrack | null): Promise<void> {
     this.outgoing_video = track;
+    log_info("switching outgoing video", {
+      kind: track?.kind ?? "none",
+      peers: this.peers.size,
+    });
     for (const peer of this.peers.values()) {
       const transceiver = peer.pc
         .getTransceivers()
@@ -96,6 +104,7 @@ export class PeerMesh {
 
   async offer_to(peer_id: string): Promise<void> {
     if (peer_id === this.self_id) return;
+    log_info("creating offer", { peer_id });
     const peer = this.ensure_peer(peer_id);
     this.attach_local_media(peer);
     try {
@@ -108,6 +117,7 @@ export class PeerMesh {
   }
 
   async handle_offer(from: string, sdp: string): Promise<void> {
+    log_info("received offer", { from });
     const peer = this.ensure_peer(from);
     try {
       await peer.pc.setRemoteDescription({ type: "offer", sdp });
@@ -125,8 +135,12 @@ export class PeerMesh {
   }
 
   async handle_answer(from: string, sdp: string): Promise<void> {
+    log_info("received answer", { from });
     const peer = this.peers.get(from);
-    if (peer === undefined) return;
+    if (peer === undefined) {
+      log_warn("answer for an unknown peer", { from });
+      return;
+    }
     try {
       await peer.pc.setRemoteDescription({ type: "answer", sdp });
       await this.flush_candidates(from, peer);
@@ -138,11 +152,13 @@ export class PeerMesh {
   handle_candidate(from: string, candidate: ClientIceCandidate): void {
     const peer = this.peers.get(from);
     if (peer !== undefined && peer.pc.remoteDescription !== null) {
+      log_debug("received ICE candidate", { from });
       void peer.pc.addIceCandidate(candidate).catch((error: unknown) => {
         this.handlers.on_error(`Could not use a network route: ${describe(error)}`);
       });
       return;
     }
+    log_debug("buffered ICE candidate", { from, until: "remote description" });
     const list = this.pending_candidates.get(from) ?? [];
     list.push(candidate);
     this.pending_candidates.set(from, list);
@@ -151,6 +167,7 @@ export class PeerMesh {
   remove_peer(peer_id: string): void {
     const peer = this.peers.get(peer_id);
     if (peer === undefined) return;
+    log_info("removing peer connection", { peer_id });
     peer.pc.close();
     this.peers.delete(peer_id);
     this.pending_candidates.delete(peer_id);
@@ -167,6 +184,10 @@ export class PeerMesh {
     const existing = this.peers.get(peer_id);
     if (existing !== undefined) return existing;
 
+    log_info("creating peer connection", {
+      peer_id,
+      ice_servers: this.ice_servers.map((server) => server.urls),
+    });
     const pc = new RTCPeerConnection({ iceServers: this.ice_servers });
     const stream = new MediaStream();
     const peer: Peer = { pc, stream, quality: "unknown", media_attached: false };
@@ -174,27 +195,68 @@ export class PeerMesh {
 
     pc.onicecandidate = (event) => {
       const candidate = event.candidate;
-      if (candidate === null) return;
+      if (candidate === null) {
+        log_debug("ICE gathering complete", { peer_id });
+        return;
+      }
       const init = candidate.toJSON();
       if (init.candidate === undefined || init.candidate === "") return;
-      this.handlers.send({
-        type: "ice-candidate",
-        to: peer_id,
-        candidate: {
-          candidate: init.candidate,
-          sdpMid: init.sdpMid ?? null,
-          sdpMLineIndex: init.sdpMLineIndex ?? null,
-          usernameFragment: init.usernameFragment ?? null,
-        },
+      // The type — host, srflx, prflx or relay — is the useful part; the address is not logged.
+      log_debug("local ICE candidate", { peer_id, type: candidate.type });
+      if (
+        !this.handlers.send({
+          type: "ice-candidate",
+          to: peer_id,
+          candidate: {
+            candidate: init.candidate,
+            sdpMid: init.sdpMid ?? null,
+            sdpMLineIndex: init.sdpMLineIndex ?? null,
+            usernameFragment: init.usernameFragment ?? null,
+          },
+        })
+      ) {
+        log_warn("could not send ICE candidate", { peer_id });
+      }
+    };
+
+    pc.onicecandidateerror = (event) => {
+      log_warn("ICE candidate error", {
+        peer_id,
+        code: event.errorCode,
+        text: event.errorText,
+        url: event.url,
       });
     };
 
+    pc.onicegatheringstatechange = () => {
+      log_debug("ICE gathering state", { peer_id, state: pc.iceGatheringState });
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      log_info("ICE connection state", { peer_id, state: pc.iceConnectionState });
+    };
+
     pc.ontrack = (event) => {
+      log_info("remote track received", {
+        peer_id,
+        kind: event.track.kind,
+        stream_tracks: peer.stream.getTracks().length + 1,
+      });
       peer.stream.addTrack(event.track);
+      event.track.addEventListener("ended", () => {
+        log_warn("remote track ended", { peer_id, kind: event.track.kind });
+      });
+      event.track.addEventListener("mute", () => {
+        log_debug("remote track muted", { peer_id, kind: event.track.kind });
+      });
+      event.track.addEventListener("unmute", () => {
+        log_debug("remote track unmuted", { peer_id, kind: event.track.kind });
+      });
       this.handlers.on_stream(peer_id, peer.stream);
     };
 
     pc.onconnectionstatechange = () => {
+      log_info("peer connection state", { peer_id, state: pc.connectionState });
       if (pc.connectionState === "failed" && peer.quality !== "poor") {
         peer.quality = "poor";
         this.handlers.on_quality(peer_id, "poor");
@@ -240,6 +302,14 @@ export class PeerMesh {
       .getTransceivers()
       .find((transceiver) => transceiver.receiver.track.kind === "audio");
     if (audio === undefined) peer.pc.addTransceiver("audio", { direction: "recvonly" });
+
+    log_debug("local media attached", {
+      tracks: this.local_stream?.getTracks().map((track) => track.kind) ?? [],
+      outgoing_video: this.outgoing_video?.kind ?? "none",
+      transceivers: peer.pc
+        .getTransceivers()
+        .map((transceiver) => `${transceiver.receiver.track.kind}:${transceiver.direction}`),
+    });
   }
 
   private send_description(kind: "offer" | "answer", peer_id: string, sdp: string | undefined): void {
@@ -247,13 +317,19 @@ export class PeerMesh {
       this.handlers.on_error("The browser produced an empty session description.");
       return;
     }
-    this.handlers.send({ type: kind, to: peer_id, sdp });
+    const sent = this.handlers.send({ type: kind, to: peer_id, sdp });
+    if (sent) {
+      log_info(`${kind} sent`, { peer_id, sdp_bytes: sdp.length });
+    } else {
+      log_warn(`could not send ${kind}`, { peer_id });
+    }
   }
 
   private async flush_candidates(peer_id: string, peer: Peer): Promise<void> {
     if (peer.pc.remoteDescription === null) return;
     const list = this.pending_candidates.get(peer_id) ?? [];
     this.pending_candidates.delete(peer_id);
+    if (list.length > 0) log_debug("adding buffered ICE candidates", { peer_id, count: list.length });
     for (const candidate of list) {
       try {
         await peer.pc.addIceCandidate(candidate);
@@ -268,6 +344,7 @@ export class PeerMesh {
       const quality = await read_quality(peer.pc);
       if (this.peers.get(peer_id) !== peer) continue;
       if (quality === peer.quality) continue;
+      log_debug("connection quality changed", { peer_id, quality });
       peer.quality = quality;
       this.handlers.on_quality(peer_id, quality);
     }

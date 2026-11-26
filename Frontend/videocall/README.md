@@ -75,15 +75,38 @@ often symmetric, so there is no direct path for STUN to find. A TURN relay fixes
 the media between them.
 
 The service issues short-lived coturn REST credentials in the welcome message (`ice_servers`);
-the browser merges them with its STUN servers. The shared secret stays on the servers.
+coturn answers STUN on its TURN port, so for every plain `turn:host:port…` URL the service also
+sends `stun:host:port`. Any other STUN server comes from `[stun] urls` in the service's settings,
+and the page itself has no built-in list: an empty welcome means host candidates only, never a
+silent call to a third party. A deployment that wants a fallback for when its own relay is
+unreachable lists one in `[stun] urls` — the shipped settings name the public Google servers;
+remove that section to use only the relay. The shared secret stays on the servers.
 
 To enable it:
 
 1. Run coturn with `Backend/Server/videocall-server/turnserver.conf.example`. Give it a public
    address and open UDP/TCP 3478, TLS 5349, and the relay UDP range.
-2. Generate one secret with `openssl rand -hex 32` and put it in both places:
-   - `static-auth-secret=` in coturn's configuration;
-   - `TURN_SHARED_SECRET=…` in `/etc/videocall-server/turn.env` (read by the systemd unit).
+2. Generate one secret with `openssl rand -hex 32`, put it in coturn's
+   `static-auth-secret=` (coturn has no file-reading variant of that option), and give the
+   signaling service the same value in either form:
+   - `/etc/videocall-server/turn.env` containing `TURN_SHARED_SECRET=…` (the systemd unit reads
+     this file if it exists); or
+   - a systemd credential, `turn-secret` by default:
+
+     ```bash
+     sudo systemd-creds encrypt --name=turn-secret \
+       - /etc/credstore.encrypted/turn-secret.cred
+     ```
+
+     The shipped unit already declares:
+     ```ini
+     LoadCredentialEncrypted=turn-secret:/etc/credstore.encrypted/turn-secret.cred
+     ```
+
+     The file must exist before the service starts, or the unit fails; remove the line in a
+     deployment that does not use TURN. The service checks `TURN_SHARED_SECRET` first, then the
+     credential. The credential name is `[turn] secret_name` in `settings.toml`; its default is
+     `turn-secret`.
 3. Set the browser-facing URLs in `/etc/videocall-server/settings.toml`:
    ```toml
    [turn]

@@ -186,3 +186,70 @@ mark.highlight {
 .no-roles {
   color: var(--text-muted);
 }
+
+/* The add form sits above the list and replaces the toolbar's buttons while it is open. */
+.add-user-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: 36rem;
+  max-width: 100%;
+  margin: 0.75rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background-color: var(--surface);
+}
+
+.add-user-form h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.add-user-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.add-user-row label {
+  flex: 0 0 7rem;
+  font-size: 0.875rem;
+}
+
+.add-user-row .field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.add-user-roles {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+}
+
+.add-user-roles legend {
+  padding: 0 0.25rem;
+  font-size: 0.875rem;
+}
+
+.role-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  font-size: 0.875rem;
+}
+
+.role-choice input {
+  margin-top: 0.2rem;
+}
+
+.add-user-status {
+  min-height: 0;
+  margin: 0;
+  font-size: 0.875rem;
+}

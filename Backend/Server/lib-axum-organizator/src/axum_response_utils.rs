@@ -1,5 +1,5 @@
-use axum::response::Response;
 use crate::app_error::AppError;
+use axum::response::Response;
 use axum::{
     http::{StatusCode, header},
     response::IntoResponse,
@@ -13,6 +13,3 @@ pub fn build_axum_json_response(data_result: String) -> Result<Response, AppErro
     )
         .into_response())
 }
-
-
-

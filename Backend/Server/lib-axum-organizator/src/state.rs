@@ -13,4 +13,3 @@ impl HasPool for AppState {
         &self.pool
     }
 }
-

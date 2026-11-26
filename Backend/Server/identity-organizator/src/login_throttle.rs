@@ -62,11 +62,9 @@ impl LoginThrottle {
     /// The `now` variants exist so the tests can move time forward without sleeping.
     fn wait_left_at(&self, username: &str, now: Instant) -> Duration {
         let names = self.names.lock().unwrap();
-        names
-            .get(username)
-            .map_or(Duration::ZERO, |attempt| {
-                attempt.retry_at.saturating_duration_since(now)
-            })
+        names.get(username).map_or(Duration::ZERO, |attempt| {
+            attempt.retry_at.saturating_duration_since(now)
+        })
     }
 
     fn record_failure_at(&self, username: &str, now: Instant) -> Duration {
@@ -164,7 +162,10 @@ mod tests {
             throttle.record_failure_at("admin", at(0));
         }
 
-        assert_eq!(throttle.wait_left_at("admin", at(29)), Duration::from_secs(1));
+        assert_eq!(
+            throttle.wait_left_at("admin", at(29)),
+            Duration::from_secs(1)
+        );
         assert_eq!(throttle.wait_left_at("admin", at(30)), Duration::ZERO);
         assert_eq!(throttle.wait_left_at("admin", at(99)), Duration::ZERO);
     }

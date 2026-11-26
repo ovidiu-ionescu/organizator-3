@@ -5,10 +5,14 @@ BindsTo=identity-organizator.service
 
 [Service]
 Type=simple
-User=ovidiu
-Group=ovidiu
+DynamicUser=yes
 ExecStart=/usr/bin/videocall-server
-# TURN_SHARED_SECRET=… in this optional file must match coturn's static-auth-secret.
+# The TURN shared secret, matching coturn's static-auth-secret. The credential name must match
+# [turn] secret_name in settings.toml (turn-secret by default). Create the encrypted file with
+# systemd-creds before starting the service; a missing file makes the unit fail to start.
+LoadCredentialEncrypted=turn-secret:/etc/credstore.encrypted/turn-secret.cred
+# Optional alternative: TURN_SHARED_SECRET=… in this file. The environment wins when both exist,
+# but the credential above still has to be present for the unit to start.
 EnvironmentFile=-/etc/videocall-server/turn.env
 Restart=always
 # The service has no database and writes nothing; it only reads its settings and the identity

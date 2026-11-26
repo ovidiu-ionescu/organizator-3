@@ -99,6 +99,42 @@ describe('UserList', () => {
     await fixture.whenStable();
   }
 
+  function addUserFormOrNull(): HTMLFormElement | null {
+    return fixture.nativeElement.querySelector('form.add-user-form') as HTMLFormElement | null;
+  }
+
+  function addUserForm(): HTMLFormElement {
+    const form = addUserFormOrNull();
+    if (!form) throw new Error('The add-user form is not open');
+    return form;
+  }
+
+  function addUserField(field: 'username' | 'password'): HTMLInputElement {
+    return addUserForm().querySelector(`input[name="${field}"]`) as HTMLInputElement;
+  }
+
+  function addUserStatusText(): string {
+    return addUserForm().querySelector('.add-user-status')?.textContent?.trim() ?? '';
+  }
+
+  function roleChoice(form: HTMLFormElement, roleName: string): HTMLInputElement {
+    const labels = Array.from(form.querySelectorAll<HTMLLabelElement>('.role-choice'));
+    const label = labels.find(
+      (candidate) => candidate.querySelector('strong')?.textContent?.trim() === roleName,
+    );
+    const input = label?.querySelector('input');
+    if (!input) throw new Error(`No role checkbox for "${roleName}"`);
+    return input;
+  }
+
+  async function openAddUserForm(): Promise<HTMLFormElement> {
+    button('Add user').click();
+    fixture.detectChanges();
+    httpMock.expectOne({ url: '/organizator/roles', method: 'GET' }).flush(structuredClone(ROLES));
+    await fixture.whenStable();
+    return addUserForm();
+  }
+
   /** The user's own row, as opposed to the nested role and chip lists inside it. */
   function rowFor(userName: string): HTMLElement {
     const rows = Array.from(
@@ -573,6 +609,7 @@ describe('UserList', () => {
     expect(fixture.nativeElement.querySelectorAll('.user-list > ul > li').length).toBe(1);
     expect(rowFor('ovidiu')).toBeTruthy();
     expect(buttonOrNull('Edit roles')).toBeNull();
+    expect(buttonOrNull('Add user')).toBeNull();
     expect(fixture.nativeElement.textContent).toContain('Your account');
     // their own empty state, which the server reports as no roles rather than omitting them
     expect(fixture.nativeElement.textContent).toContain('No roles assigned.');
@@ -608,6 +645,127 @@ describe('UserList', () => {
     await fixture.whenStable();
 
     expect(rowStatusFor('ovidiu')).toBe('Password changed for ovidiu.');
+  });
+
+  it('opens the add-user form with the role list, and focuses the username', async () => {
+    loadAdminList();
+
+    const form = await openAddUserForm();
+
+    expect(form).toBeTruthy();
+    expect(addUserField('username')).toBeTruthy();
+    expect(document.activeElement).toBe(addUserField('username'));
+    const choices = Array.from(form.querySelectorAll('.role-choice')) as HTMLElement[];
+    expect(choices.map((choice) => choice.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'orgadm — Organizator administrator',
+      'org — Organizator user',
+      'photo — Access to photos',
+    ]);
+    expect(buttonOrNull('Add user')).toBeNull(); // the toolbar step is replaced by the form
+  });
+
+  it('creates a user with the selected roles, then reloads the list', async () => {
+    loadAdminList();
+    const form = await openAddUserForm();
+
+    addUserField('username').value = 'newuser';
+    addUserField('password').value = 'a-long-password';
+    roleChoice(form, 'photo').click();
+    roleChoice(form, 'org').click();
+    fixture.detectChanges();
+
+    button('Create user', form).click();
+    fixture.detectChanges();
+
+    const post = httpMock.expectOne({ url: '/organizator/user-roles', method: 'POST' });
+    expect(post.request.body).toEqual({
+      username: 'newuser',
+      password: 'a-long-password',
+      roleIds: [2, 3], // sorted, whatever order the boxes were ticked in
+    });
+    post.flush(JSON.stringify({ id: 101, name: 'newuser' }), {
+      status: 201,
+      statusText: 'Created',
+    });
+    await fixture.whenStable();
+
+    expect(addUserFormOrNull()).toBeNull();
+    expect(listStatus()).toBe('User newuser added.');
+    expect(button('Add user')).toBeTruthy();
+    expect(document.activeElement).toBe(button('Add user'));
+
+    const added = [...structuredClone(USERS), { id: 101, name: 'newuser', roles: [ROLES[1], ROLES[2]] }];
+    httpMock
+      .expectOne({ url: '/organizator/user-roles', method: 'GET' })
+      .flush(added);
+    fixture.detectChanges();
+    expect(rowFor('newuser')).toBeTruthy();
+  });
+
+  it('keeps the add form open and explains a duplicate username', async () => {
+    loadAdminList();
+    const form = await openAddUserForm();
+    addUserField('username').value = 'user';
+    addUserField('password').value = 'a-long-password';
+    button('Create user', form).click();
+    fixture.detectChanges();
+
+    httpMock.expectOne({ url: '/organizator/user-roles', method: 'POST' }).flush(
+      'A user with that username already exists',
+      { status: 409, statusText: 'Conflict' },
+    );
+    await fixture.whenStable();
+
+    expect(addUserFormOrNull()).toBe(form);
+    expect(addUserStatusText()).toBe('A user with that username already exists');
+    expect((addUserForm().querySelector('.add-user-status') as HTMLElement).classList).toContain(
+      'error',
+    );
+  });
+
+  it('shows the backend\'s password rule when a new user password is refused', async () => {
+    loadAdminList();
+    const form = await openAddUserForm();
+    addUserField('username').value = 'newuser';
+    addUserField('password').value = 'short';
+    button('Create user', form).click();
+    fixture.detectChanges();
+
+    httpMock.expectOne({ url: '/organizator/user-roles', method: 'POST' }).flush(
+      'New password must be at least 10 characters',
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    await fixture.whenStable();
+
+    expect(addUserStatusText()).toBe('New password must be at least 10 characters');
+    expect(addUserField('password').value).toBe('short'); // still there to correct
+  });
+
+  it('does not submit an empty add-user form', async () => {
+    loadAdminList();
+    const form = await openAddUserForm();
+
+    const submit = new Event('submit', { cancelable: true });
+    form.dispatchEvent(submit);
+    await fixture.whenStable();
+
+    expect(submit.defaultPrevented).toBe(true);
+    httpMock.expectNone({ url: '/organizator/user-roles', method: 'POST' });
+    expect(addUserStatusText()).toBe('Enter a username and a password.');
+  });
+
+  it('closes the add form on cancel without posting, and gives the focus back', async () => {
+    loadAdminList();
+    const form = await openAddUserForm();
+    addUserField('username').value = 'newuser';
+    addUserField('password').value = 'a-long-password';
+
+    button('Cancel', form).click();
+    await fixture.whenStable();
+
+    expect(addUserFormOrNull()).toBeNull();
+    httpMock.expectNone({ url: '/organizator/user-roles', method: 'POST' });
+    expect(document.activeElement).toBe(button('Add user'));
   });
 
   it('falls back to the user list when the account cannot be read', () => {

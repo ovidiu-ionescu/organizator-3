@@ -53,8 +53,8 @@ macro_rules! declare_api_doc {
         use lib_axum_organizator::utoipa_common::{CommonError, SecurityAddon};
         #[derive(OpenApi)]
         #[openapi(
-                modifiers(&SecurityAddon)
-              )]
+                        modifiers(&SecurityAddon)
+                      )]
         pub struct ApiDoc;
     };
 }

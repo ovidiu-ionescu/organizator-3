@@ -8,11 +8,92 @@
           {{ saving() ? 'Saving…' : 'Save' }}
         </button>
         <button type="button" class="btn" (click)="cancelEditing()" [disabled]="saving()">Cancel</button>
-      } @else {
+      } @else if (!addingUser()) {
+        <button #addUserButton type="button" class="btn" (click)="startAddingUser()">Add user</button>
         <button type="button" class="btn" (click)="startEditing()" [disabled]="loading()">Edit roles</button>
       }
     }
   </div>
+
+  @if (addingUser()) {
+    <form
+      class="add-user-form"
+      (submit)="createUser(newUserName, newUserPassword, $event)"
+      aria-labelledby="add-user-heading"
+    >
+      <h3 id="add-user-heading">Add user</h3>
+
+      <div class="add-user-row">
+        <label for="new-user-name">Username</label>
+        <input
+          #newUserName
+          id="new-user-name"
+          name="username"
+          class="field"
+          type="text"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          required
+        />
+      </div>
+
+      <div class="add-user-row">
+        <label for="new-user-password">Password</label>
+        <span class="password-field">
+          <input
+            #newUserPassword
+            id="new-user-password"
+            name="password"
+            class="field"
+            [type]="showNewUserPassword() ? 'text' : 'password'"
+            autocomplete="new-password"
+            required
+          />
+          <button type="button" class="btn reveal" (click)="toggleNewUserPassword()">
+            {{ showNewUserPassword() ? 'Hide' : 'Show' }}
+            <span class="visually-hidden"> new user password</span>
+          </button>
+        </span>
+      </div>
+
+      <fieldset class="add-user-roles">
+        <legend>Roles</legend>
+        @for (role of allRoles(); track role.id) {
+          <label class="role-choice">
+            <input
+              type="checkbox"
+              [checked]="selectedRoleIds().has(role.id)"
+              (change)="toggleNewUserRole(role.id, $event)"
+            />
+            <span>
+              <strong>{{ role.name }}</strong>
+              @if (role.description) {
+                — {{ role.description }}
+              }
+            </span>
+          </label>
+        } @empty {
+          <p class="no-roles">No roles available.</p>
+        }
+      </fieldset>
+
+      @if (addUserStatus(); as message) {
+        <p class="status add-user-status" [class.error]="message.error" role="status" aria-live="polite">
+          {{ message.text }}
+        </p>
+      }
+
+      <div class="password-actions">
+        <button type="submit" class="btn btn-primary" [disabled]="addUserSaving()">
+          {{ addUserSaving() ? 'Creating…' : 'Create user' }}
+        </button>
+        <button type="button" class="btn" (click)="cancelAddingUser()" [disabled]="addUserSaving()">
+          Cancel
+        </button>
+      </div>
+    </form>
+  }
 
   <!-- Nothing above the list is about one user, so a non-admin with only their own row gets none of it. -->
   @if (!selfOnly()) {

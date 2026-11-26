@@ -1,3 +1,33 @@
+organizator (0.1.60) UNRELEASED; urgency=medium
+
+  * can add extra stun servers in the settings, for videocall
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Thu, 26 Nov 2026 23:27:03 +0100
+organizator (0.1.60) UNRELEASED; urgency=medium
+
+  * add functionality to create a new user
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Thu, 26 Nov 2026 16:43:16 +0100
+organizator (0.1.59) UNRELEASED; urgency=medium
+
+  * removed google stun server
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Thu, 26 Nov 2026 14:41:37 +0100
+organizator (0.1.58) UNRELEASED; urgency=medium
+
+  * more debugging for videocall
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Thu, 26 Nov 2026 12:32:09 +0100
+organizator (0.1.57) UNRELEASED; urgency=medium
+
+  * videocall service should read the systemd turn secret file
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Wed, 25 Nov 2026 16:02:23 +0100
+organizator (0.1.56) UNRELEASED; urgency=medium
+
+  * center image in videocall
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Sun, 22 Nov 2026 22:31:38 +0100
 organizator (0.1.55) UNRELEASED; urgency=medium
 
   * patch for switch camera in videocall

@@ -436,11 +436,19 @@ vc-video-tile {
   background: #050a11;
 }
 
+/* Absolute rather than in flow: a portrait camera has a taller intrinsic size than the 16:9
+   tile, and on some mobile browsers a percentage height in the aspect-ratio box resolves
+   against the video's own height. The element then overflows the tile, the top of it is what
+   stays visible, and the rest is clipped. Pinning it to the tile makes object-fit crop the
+   picture itself, centred, whatever the camera sends. */
 .video-tile-video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   display: block;
   object-fit: cover;
+  object-position: 50% 50%;
   background: #050a11;
 }
 
@@ -798,6 +806,12 @@ vc-chat-panel {
 }
 
 @media (max-width: 640px) {
+  /* A phone camera sends a portrait picture; a portrait tile crops far less of it than the
+     desktop 16:9 frame. */
+  .video-tile {
+    aspect-ratio: 3 / 4;
+  }
+
   .call-header {
     flex-wrap: wrap;
     padding: 0.7rem;

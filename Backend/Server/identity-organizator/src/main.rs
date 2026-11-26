@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use tokio_postgres::error::SqlState;
 use tracing_subscriber::EnvFilter;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -93,7 +94,7 @@ async fn main() {
         .routes(routes!(logout_handler))
         .routes(routes!(me_handler))
         .routes(routes!(update_password_handler))
-        .routes(routes!(get_user_roles, put_user_roles))
+        .routes(routes!(get_user_roles, put_user_roles, create_user_handler))
         .routes(routes!(get_all_roles))
         .with_state(state.clone())
         .route_layer(axum::middleware::from_fn_with_state(
@@ -285,7 +286,9 @@ async fn login_handler(
         .long_term
         .as_deref()
         .is_some_and(|value| matches!(value, "on" | "true" | "1"));
-    let new_token: String = state.jot.generate_token_for(&form.username, &temp, long_term)?;
+    let new_token: String = state
+        .jot
+        .generate_token_for(&form.username, &temp, long_term)?;
     info!(
         "User 「{}」 logged in{}",
         &form.username,
@@ -658,7 +661,7 @@ async fn put_user_roles(
     _admin: RequireAdmin,
     Json(payload): Json<Vec<UserRoleUpdate>>,
 ) -> HandlerResponse {
-  // Collect distinct user IDs being targeted
+    // Collect distinct user IDs being targeted
     let target_user_ids: Vec<i64> = payload.iter().map(|u| u.user_id).collect();
 
     // Flatten user_id and role_id pairs into parallel vectors for UNNEST
@@ -672,11 +675,155 @@ async fn put_user_roles(
         }
     }
     let client = state.pool.get().await.expect("Failed to get DB client");
-    client.execute(
-        include_str!("sql/put_users_and_roles.sql"),
-        &[&target_user_ids, &flat_user_ids, &flat_role_ids]
-    ).await?;
+    client
+        .execute(
+            include_str!("sql/put_users_and_roles.sql"),
+            &[&target_user_ids, &flat_user_ids, &flat_role_ids],
+        )
+        .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct CreateUserForm {
+    /// The username the new user will sign in with. It has to be free; names are unique.
+    username: String,
+    /// The initial password, hashed before it reaches the database.
+    #[schema(format = "password")]
+    password: String,
+    /// Roles to assign. An empty list creates a user who can sign in but has no access yet.
+    #[serde(default)]
+    role_ids: Vec<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct CreatedUser {
+    id: i64,
+    name: String,
+}
+
+/// Create a user. Admin only.
+///
+/// `POST /user-roles` rather than a new `/users` path: nginx forwards only the identity paths in
+/// its `user-roles|roles|password|me|logout` rule to this service, and a new path would fall
+/// through to the memo server. The body is JSON; the password policy is the same one /password
+/// enforces, and the users insert policy makes the database check the admin bit again.
+#[utoipa::path(
+    post,
+    path = "/user-roles",
+    request_body = CreateUserForm,
+    responses(
+        (status = 201, description = "The user was created", body = CreatedUser),
+        (status = 400, description = "The username or a role is invalid"),
+        (status = 409, description = "A user with that username already exists"),
+        (status = 422, description = "The password was refused"),
+        (status = 401, description = "Invalid credentials"),
+        (status = 403, description = "You need to be an admin to create users"),
+    ),
+    security(
+        ("bearer_auth" = [])
+    ),
+    tag = "UserRoles",
+)]
+#[axum::debug_handler]
+async fn create_user_handler(
+    State(_state): State<Arc<AppState>>,
+    _admin: RequireAdmin,
+    Extension(requester): Extension<User>,
+    DbConn(mut client): DbConn,
+    Json(form): Json<CreateUserForm>,
+) -> Result<Response, AppError> {
+    if form.username.is_empty() {
+        return Ok((StatusCode::BAD_REQUEST, "Username is required").into_response());
+    }
+    if form.username.trim() != form.username {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            "Username must not start or end with a space",
+        )
+            .into_response());
+    }
+    if form.username.chars().count() > 255 {
+        return Ok((StatusCode::BAD_REQUEST, "Username is too long").into_response());
+    }
+    if let Some(problem) = password_problem(&form.password, &form.username) {
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, problem).into_response());
+    }
+
+    let mut role_ids = form.role_ids;
+    role_ids.sort_unstable();
+    role_ids.dedup();
+
+    let salt = SaltString::generate(&mut OsRng);
+    let password_hash = Argon2::default()
+        .hash_password(form.password.as_bytes(), &salt)?
+        .to_string();
+
+    // The users insert policy checks organizator.current_user_is_admin; set_requester.sql runs
+    // set_current_user() in this transaction, so the same database rule that admits the admin
+    // also applies here rather than being assumed from the JWT alone.
+    let tx = client.transaction().await?;
+    tx.query_one(include_str!("sql/set_requester.sql"), &[&requester.id()])
+        .await?;
+
+    if !role_ids.is_empty() {
+        let found = tx
+            .query(include_str!("sql/get_roles_by_ids.sql"), &[&role_ids])
+            .await?;
+        if found.len() != role_ids.len() {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                "One or more selected roles do not exist",
+            )
+                .into_response());
+        }
+    }
+
+    let created = match tx
+        .query_one(
+            include_str!("sql/create_user.sql"),
+            &[&form.username, &password_hash],
+        )
+        .await
+    {
+        Ok(row) => row,
+        Err(error) if error.code() == Some(&SqlState::UNIQUE_VIOLATION) => {
+            return Ok((
+                StatusCode::CONFLICT,
+                "A user with that username already exists",
+            )
+                .into_response());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    // users.id is integer while user_roles.user_id is bigint; widen before binding the latter.
+    let user_id = created.get::<_, i32>("id");
+    let user_id_64 = i64::from(user_id);
+
+    if !role_ids.is_empty() {
+        tx.execute(
+            include_str!("sql/assign_user_roles.sql"),
+            &[&user_id_64, &role_ids],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+
+    info!(
+        "Admin 「{}」 created user 「{}」 with roles {:?}",
+        requester.id(),
+        form.username,
+        role_ids
+    );
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedUser {
+            id: user_id_64,
+            name: form.username,
+        }),
+    )
+        .into_response())
 }
 
 /// Get all roles
@@ -724,15 +871,10 @@ async fn get_all_roles(
     _admin: RequireAdmin,
 ) -> HandlerResponse {
     let client = state.pool.get().await.expect("Failed to get DB client");
-    let json = db::get_json_query(
-        &client,
-        SQLstr(include_str!("sql/get_all_roles.sql")),
-        &[],
-    )
-    .await?;
+    let json =
+        db::get_json_query(&client, SQLstr(include_str!("sql/get_all_roles.sql")), &[]).await?;
     build_axum_json_response(json)
 }
-
 
 #[cfg(test)]
 mod password_policy_tests {
@@ -786,7 +928,11 @@ mod password_policy_tests {
 
     #[test]
     fn an_ordinary_password_is_accepted() {
-        for password in ["correct-horse-battery", "Tr0ub4dor & 3", "a long passphrase here"] {
+        for password in [
+            "correct-horse-battery",
+            "Tr0ub4dor & 3",
+            "a long passphrase here",
+        ] {
             assert!(
                 password_problem(password, "admin").is_none(),
                 "{password:?} should have been accepted"

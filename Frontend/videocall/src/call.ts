@@ -3,6 +3,7 @@ import type { CallView } from "./call-view";
 import type { ParticipantView } from "./components/participant-list";
 import { VideoTile } from "./components/video-tile";
 import { fetch_me, go_to_login } from "./auth";
+import { log_debug, log_info, log_warn } from "./log";
 import { acquire_media, set_track_enabled, stop_stream, track_for } from "./media";
 import type { ServerMessage } from "./protocol";
 import type { Quality } from "./quality";
@@ -83,6 +84,7 @@ export class CallSession {
   }
 
   async start(): Promise<void> {
+    log_info("starting call", { room_id: this.options.room_id });
     this.options.root.replaceChildren(this.view.element);
     const url = new URL(window.location.href);
     url.searchParams.set("room", this.options.room_id);
@@ -98,6 +100,11 @@ export class CallSession {
     this.local_stream = media.stream;
     this.audio_on = track_for(this.local_stream, "audio") !== null;
     this.video_on = track_for(this.local_stream, "video") !== null;
+    log_info("media acquired", {
+      audio: this.audio_on,
+      video: this.video_on,
+      note: media.note,
+    });
     void this.refresh_camera_count();
     this.view.local_tile.stream = this.local_stream;
     this.view.local_tile.audio_on = this.audio_on;
@@ -107,12 +114,23 @@ export class CallSession {
     this.mesh = new PeerMesh(this.local_stream, {
       send: (message) => this.signaling?.send(message) ?? false,
       on_stream: (peer_id, stream) => {
+        log_info("remote stream", {
+          peer_id,
+          tracks: stream.getTracks().map((track) => ({
+            kind: track.kind,
+            enabled: track.enabled,
+            muted: track.muted,
+          })),
+        });
         this.remote_streams.set(peer_id, stream);
         const tile = this.remote_tiles.get(peer_id);
         if (tile !== undefined) tile.stream = stream;
       },
       on_quality: (peer_id, quality) => this.set_quality(peer_id, quality),
-      on_error: (message) => this.show_banner(message, "warning"),
+      on_error: (message) => {
+        log_warn("peer error", message);
+        this.show_banner(message, "warning");
+      },
     });
 
     this.set_controls_state();
@@ -127,6 +145,10 @@ export class CallSession {
 
   private connect_signaling(): void {
     if (this.leaving) return;
+    log_info("connecting signaling", {
+      room_id: this.options.room_id,
+      attempt: this.reconnect_attempts + 1,
+    });
     this.clear_reconnect_timer();
 
     // "Try now" can be pressed while an attempt is still connecting. That attempt's callbacks
@@ -150,6 +172,7 @@ export class CallSession {
   }
 
   private handle_message(message: ServerMessage): void {
+    log_debug("signaling message", message.type);
     switch (message.type) {
       case "welcome":
         this.handle_welcome(message);
@@ -170,6 +193,7 @@ export class CallSession {
         this.mesh?.handle_candidate(message.from, message.candidate);
         break;
       case "chat":
+        log_debug("chat message received", { from: message.from, chars: message.text.length });
         this.view.chat.add_message({
           name: message.name,
           text: message.text,
@@ -186,12 +210,25 @@ export class CallSession {
         );
         break;
       case "error":
+        log_warn("server error", message.message);
         this.show_banner(message.message, "warning");
         break;
     }
   }
 
   private handle_welcome(message: Extract<ServerMessage, { type: "welcome" }>): void {
+    log_info("welcome", {
+      self_id: message.self_id,
+      room_id: message.room_id,
+      participants: message.participants.map((participant) => ({
+        id: participant.id,
+        name: participant.name,
+        audio: participant.audio,
+        video: participant.video,
+        screen: participant.screen,
+      })),
+      ice_servers: message.ice_servers.map((server) => server.urls),
+    });
     this.self_id = message.self_id;
     this.connected = true;
     this.reconnect_attempts = 0;
@@ -245,6 +282,13 @@ export class CallSession {
 
   private handle_peer_joined(participant: Extract<ServerMessage, { type: "peer-joined" }>["participant"]): void {
     if (participant.id === this.self_id) return;
+    log_info("peer joined", {
+      id: participant.id,
+      name: participant.name,
+      audio: participant.audio,
+      video: participant.video,
+      screen: participant.screen,
+    });
     this.participants.set(participant.id, {
       id: participant.id,
       name: participant.name,
@@ -259,6 +303,7 @@ export class CallSession {
   }
 
   private handle_peer_left(peer_id: string): void {
+    log_info("peer left", { id: peer_id });
     this.participants.delete(peer_id);
     this.mesh?.remove_peer(peer_id);
     this.remove_remote_tile(peer_id);
@@ -274,6 +319,7 @@ export class CallSession {
     if (peer_id === this.self_id) return;
     const participant = this.participants.get(peer_id);
     if (participant === undefined) return;
+    log_debug("participant state", { id: peer_id, audio, video, screen });
     participant.audio = audio;
     participant.video = video;
     participant.screen = screen;
@@ -287,6 +333,7 @@ export class CallSession {
   }
 
   private set_quality(peer_id: string, quality: Quality): void {
+    log_debug("quality update", { id: peer_id, quality });
     const participant = this.participants.get(peer_id);
     if (participant === undefined) return;
     participant.quality = quality;
@@ -298,6 +345,7 @@ export class CallSession {
   private toggle_audio(): void {
     if (!this.connected || track_for(this.local_stream, "audio") === null) return;
     this.audio_on = !this.audio_on;
+    log_info("audio toggled", { on: this.audio_on });
     set_track_enabled(this.local_stream, "audio", this.audio_on);
     this.update_local_media();
     this.send_state();
@@ -306,6 +354,7 @@ export class CallSession {
   private toggle_video(): void {
     if (!this.connected || track_for(this.local_stream, "video") === null) return;
     this.video_on = !this.video_on;
+    log_info("camera toggled", { on: this.video_on });
     set_track_enabled(this.local_stream, "video", this.video_on);
     this.update_local_media();
     this.send_state();
@@ -324,8 +373,15 @@ export class CallSession {
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       this.camera_count = devices.filter((device) => device.kind === "videoinput").length;
-    } catch {
+      log_debug("cameras available", {
+        count: this.camera_count,
+        labels: devices
+          .filter((device) => device.kind === "videoinput")
+          .map((device) => device.label),
+      });
+    } catch (error) {
       this.camera_count = 0;
+      log_warn("could not enumerate cameras", error);
     }
     this.set_controls_state();
   }
@@ -364,6 +420,12 @@ export class CallSession {
       ordered.find((device) => device.deviceId !== current_id);
     if (next === undefined) return;
 
+    log_info("switching camera", {
+      cameras: devices.length,
+      current: current.getSettings().deviceId ?? "unknown",
+      next: next.deviceId,
+      next_label: next.label,
+    });
     this.switching_camera = true;
     this.set_controls_state();
 
@@ -436,17 +498,29 @@ export class CallSession {
 
         if (restored !== null) {
           replacement = restored;
+          log_warn("camera switch failed; previous camera restored", {
+            name: last_error instanceof Error ? last_error.name : "unknown",
+            message: last_error instanceof Error ? last_error.message : String(last_error),
+          });
           this.show_banner("Could not switch camera; kept the previous one.", "warning");
         } else {
           this.video_on = false;
           this.send_state();
           const reason =
             last_error instanceof Error ? last_error.message : "the camera did not start";
+          log_warn("camera switch failed and no camera was restored", {
+            name: last_error instanceof Error ? last_error.name : "unknown",
+            message: reason,
+          });
           this.show_banner(`Could not switch camera: ${reason}`, "warning");
         }
       }
 
       if (replacement !== null) {
+        log_info("camera switched", {
+          label: replacement.label,
+          settings: replacement.getSettings(),
+        });
         replacement.enabled = this.video_on;
         stream.addTrack(replacement);
         if (!this.screen_on) {
@@ -472,10 +546,12 @@ export class CallSession {
     }
     if (this.screen_starting) return;
     if (navigator.mediaDevices?.getDisplayMedia === undefined) {
+      log_warn("screen share unavailable in this browser");
       this.show_banner("Screen sharing is not available in this browser.", "warning");
       return;
     }
 
+    log_info("requesting display media");
     this.screen_starting = true;
     // Called directly from the click so the browser still sees the gesture that lets it open
     // its window/screen picker. Cancelling that picker is not an error worth a banner.
@@ -489,6 +565,11 @@ export class CallSession {
         const cancelled =
           error instanceof DOMException &&
           (error.name === "NotAllowedError" || error.name === "AbortError");
+        log_warn("display media request failed", {
+          cancelled,
+          name: error instanceof Error ? error.name : "unknown",
+          message: error instanceof Error ? error.message : String(error),
+        });
         if (!cancelled) {
           const reason = error instanceof Error ? error.message : String(error);
           this.show_banner(`Could not start screen sharing: ${reason}`, "warning");
@@ -509,6 +590,10 @@ export class CallSession {
       return;
     }
 
+    log_info("screen share started", {
+      label: track.label,
+      settings: track.getSettings(),
+    });
     this.screen_stream = stream;
     this.screen_track = track;
     this.screen_on = true;
@@ -522,6 +607,7 @@ export class CallSession {
 
   private stop_screen_share(): void {
     if (!this.screen_on) return;
+    log_info("screen share stopped");
     this.screen_on = false;
     if (this.screen_track !== null) {
       this.screen_track.removeEventListener("ended", this.screen_ended);
@@ -554,17 +640,25 @@ export class CallSession {
   }
 
   private send_state(): void {
-    this.signaling?.send({
+    const sent = this.signaling?.send({
       type: "state",
       audio: this.audio_on,
       video: this.video_on || this.screen_on,
       screen: this.screen_on,
     });
+    log_debug("state sent", {
+      audio: this.audio_on,
+      video: this.video_on || this.screen_on,
+      screen: this.screen_on,
+      sent: sent === true,
+    });
   }
 
   private send_chat(text: string): void {
     if (text === "") return;
-    if (this.signaling?.send({ type: "chat", text }) !== true) {
+    const sent = this.signaling?.send({ type: "chat", text }) === true;
+    log_debug("chat sent", { chars: text.length, sent });
+    if (!sent) {
       this.show_banner("The chat is not connected yet.", "warning");
     }
   }
@@ -622,6 +716,13 @@ export class CallSession {
   }
 
   private handle_close(was_open: boolean, code: number, reason: string): void {
+    log_warn("signaling closed", {
+      was_open,
+      code,
+      reason,
+      self_id: this.self_id,
+      attempts: this.reconnect_attempts,
+    });
     this.connected = false;
     this.view.chat.set_connected(false);
     this.set_controls_state();
@@ -660,7 +761,9 @@ export class CallSession {
   }
 
   private check_session(): void {
+    log_debug("checking session after a signaling failure");
     void fetch_me().then((result) => {
+      log_debug("session check", result.kind);
       if (!this.leaving && result.kind === "unauthenticated") go_to_login();
     });
   }
@@ -707,6 +810,7 @@ export class CallSession {
 
   private leave(): void {
     if (this.leaving) return;
+    log_info("leaving call", { room_id: this.options.room_id });
     this.leaving = true;
     this.stop_screen_share();
     navigator.mediaDevices?.removeEventListener("devicechange", this.devices_changed);

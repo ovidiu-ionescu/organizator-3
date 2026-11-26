@@ -67,7 +67,19 @@ export class UserList {
   passwordSaving = signal(false);
   showNewPassword = signal(false);
 
+  /** The add-user form, which is about the list as a whole rather than one row. */
+  addingUser = signal(false);
+  addUserSaving = signal(false);
+  showNewUserPassword = signal(false);
+  selectedRoleIds = signal<Set<number>>(new Set());
+  addUserStatus = signal<Status | null>(null);
+
   private newPasswordField = viewChild<ElementRef<HTMLInputElement>>('newPassword');
+  private newUserNameField = viewChild<ElementRef<HTMLInputElement>>('newUserName');
+  private addUserButton = viewChild<ElementRef<HTMLButtonElement>>('addUserButton');
+
+  /** Whether closing the add form should hand focus back to the button that opened it. */
+  private wantAddUserFocus = false;
 
   /** Every row's trigger. Only the closed rows render one, which is why this is not a viewChild. */
   private changePasswordButtons = viewChildren<ElementRef<HTMLButtonElement>>('changePasswordButton');
@@ -109,6 +121,21 @@ export class UserList {
       if (trigger) {
         trigger.nativeElement.focus();
         this.pendingFocusUserId = null;
+      }
+    });
+
+    // The add form replaces the toolbar button; opening focuses the username, closing puts the
+    // focus back on the button. The effect waits for the view so it runs when the field exists.
+    effect(() => {
+      if (this.addingUser()) {
+        this.newUserNameField()?.nativeElement.focus();
+        return;
+      }
+      if (!this.wantAddUserFocus) return;
+      const button = this.addUserButton();
+      if (button) {
+        button.nativeElement.focus();
+        this.wantAddUserFocus = false;
       }
     });
   }
@@ -216,6 +243,101 @@ export class UserList {
     this.users.set(this.usersBeforeEdit);
     this.status.set(null);
     this.editing.set(false);
+  }
+
+  startAddingUser() {
+    this.closePasswordForm();
+    this.passwordStatus.set(null);
+    this.status.set(null);
+    this.addUserStatus.set(null);
+    this.selectedRoleIds.set(new Set());
+    this.showNewUserPassword.set(false);
+    this.fetchRoles();
+    this.addingUser.set(true);
+  }
+
+  private closeAddUser(returnFocus: boolean) {
+    this.addUserStatus.set(null);
+    this.selectedRoleIds.set(new Set());
+    this.showNewUserPassword.set(false);
+    this.wantAddUserFocus = returnFocus;
+    this.addingUser.set(false);
+  }
+
+  cancelAddingUser() {
+    this.closeAddUser(true);
+  }
+
+  toggleNewUserPassword() {
+    this.showNewUserPassword.update(show => !show);
+  }
+
+  toggleNewUserRole(roleId: number, event: Event) {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.selectedRoleIds.update(selected => {
+      const next = new Set(selected);
+      if (checked) next.add(roleId);
+      else next.delete(roleId);
+      return next;
+    });
+  }
+
+  createUser(
+    usernameField: HTMLInputElement,
+    passwordField: HTMLInputElement,
+    event: Event
+  ) {
+    // A plain (submit) binding does not stop the native submission, which would put the password
+    // in the URL as a GET.
+    event.preventDefault();
+    if (this.addUserSaving()) return;
+
+    const username = usernameField.value;
+    const password = passwordField.value;
+    if (username.trim() === '' || password === '') {
+      this.addUserStatus.set({ text: 'Enter a username and a password.', error: true });
+      return;
+    }
+
+    const roleIds = [...this.selectedRoleIds()].sort((a, b) => a - b);
+    this.addUserSaving.set(true);
+    this.addUserStatus.set(null);
+
+    // JSON, unlike the password form's HttpParams: this endpoint takes a CreateUserForm body.
+    // responseType text because refusals carry a plain-text reason and the body is not needed on
+    // success — the list is reloaded so the new row comes from the same source as the others.
+    this.http.post(
+      '/organizator/user-roles',
+      { username, password, roleIds },
+      { withCredentials: true, responseType: 'text' }
+    ).subscribe({
+      next: () => {
+        this.addUserSaving.set(false);
+        this.closeAddUser(true);
+        this.status.set({ text: `User ${username} added.`, error: false });
+        this.fetchUsers();
+      },
+      error: (err: HttpErrorResponse) => {
+        this.addUserSaving.set(false);
+        console.error('Failed to add the user:', err.status);
+
+        // 401 means the session is gone; the interceptor redirects before this can be read.
+        if (err.status === 401) return;
+
+        const backend = typeof err.error === 'string' ? err.error.trim() : '';
+        let text = 'Failed to add the user.';
+        if (err.status === 409) {
+          text = backend || 'A user with that username already exists.';
+        } else if (err.status === 422) {
+          text = backend || 'The password was refused.';
+        } else if (err.status === 400) {
+          text = backend || 'The username or a role is invalid.';
+        } else if (err.status === 403) {
+          text = 'You are not allowed to add users.';
+        }
+        this.addUserStatus.set({ text, error: true });
+      }
+    });
   }
 
   addRole(user: User, select: HTMLSelectElement) {

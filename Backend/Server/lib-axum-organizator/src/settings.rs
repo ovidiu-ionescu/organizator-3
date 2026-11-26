@@ -133,7 +133,12 @@ use std::path::{Path, PathBuf};
 
 use crate::security::security_settings::SecurityConfig;
 
-fn get_secret(secret_name: &str) -> Result<String, Box<dyn std::error::Error>> {
+/// Read a secret by name.
+///
+/// `SECRET_OVERRIDE_PATH` is the local-development directory; otherwise the systemd
+/// `$CREDENTIALS_DIRECTORY` is used, which is where `LoadCredentialEncrypted=` puts the file
+/// named in the unit. The file's contents are trimmed.
+pub fn get_secret(secret_name: &str) -> Result<String, Box<dyn std::error::Error>> {
     // 1. Priority: Manual override for local development
     if let Ok(override_path) = env::var("SECRET_OVERRIDE_PATH") {
         let path = Path::new(&override_path).join(secret_name);

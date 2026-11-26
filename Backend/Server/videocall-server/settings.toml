@@ -13,15 +13,30 @@ allowed_origins = [
 
 # A TURN relay is what makes two mobile networks work: their carrier NATs are often symmetric,
 # so STUN cannot punch a direct path. The relay itself is coturn (see turnserver.conf.example);
-# this service only issues short-lived credentials for it, using TURN_SHARED_SECRET from the
-# service environment. Empty urls means STUN only.
+# this service only issues short-lived credentials for it. A plain turn: URL is also advertised
+# to the browser as a stun: URL on the same host and port, because coturn answers both.
+# The shared secret comes from TURN_SHARED_SECRET in the environment, or from the systemd
+# credential named below (LoadCredentialEncrypted in the unit). Empty urls means no relay is
+# offered.
 [turn]
-urls = []
-# urls = [
-#   "turn:turn.example.org:3478?transport=udp",
-#   "turns:turn.example.org:5349?transport=tcp",
-# ]
+urls = [
+  "turn:turn.organizator.ro:3478?transport=udp",
+  "turns:turn.organizator.ro:5349?transport=tcp",
+]
 ttl_seconds = 86400
+# The systemd credential (or SECRET_OVERRIDE_PATH file) holding the shared secret;
+# TURN_SHARED_SECRET in the environment still wins when both are present.
+secret_name = "turn-secret"
+
+# STUN servers returned to the browser in addition to the one derived from each plain turn: URL.
+# The page has no ICE server list of its own, so this is the only place to configure a fallback
+# for when the relay is unreachable. Remove the section (or leave urls empty) to contact nothing
+# except the deployment's own server.
+[stun]
+urls = [
+  "stun:stun.l.google.com:19302",
+  "stun:stun1.l.google.com:19302",
+]
 
 [security]
 # The identity service signs the same cookie the memo app uses.
