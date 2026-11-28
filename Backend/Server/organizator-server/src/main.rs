@@ -2193,7 +2193,7 @@ pub async fn upload_handler(
                 .unwrap_or("");
             debug!("Extension: 「{extension}」");
 
-            let uuid = Uuid::new_v4();
+            let uuid = Uuid::new_v7();
             let new_filename = if extension.is_empty() {
                 uuid.to_string()
             } else {
