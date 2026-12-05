@@ -16,11 +16,12 @@ PostgreSQL row-level security does it, not the service:
 - reactions and attachments are readable only while the message is readable and not deleted;
 - a user cannot add themselves as a recipient of somebody else's message: a trigger checks that
   the message really belongs to the sender named in the recipient row;
-- notification preferences are readable only by their owner.
+- notification preferences and favourites are readable only by their owner.
 
 The service connects as `organizator_prod`, the table owner, so every chat table is `FORCE ROW
-LEVEL SECURITY`. The rules live in `Backend/Server/SQL/Updates/011_chat.sql`; the test that holds
-them still is `Backend/Server/SQL/tests/verify_chat_rls.sql`.
+LEVEL SECURITY`. The rules live in `Backend/Server/SQL/Updates/011_chat.sql` and
+`012_chat_favourites.sql`; the test that holds them still is
+`Backend/Server/SQL/tests/verify_chat_rls.sql`.
 
 The `chat` role is created by that update. Assign it in the user administration screen; the user
 must sign in again before the token carries it.
@@ -34,6 +35,7 @@ must sign in again before the token carries it.
 | `message_reactions` | `(message_id, user_id, emoji)`, unique per person and emoji |
 | `chat_multimedia` | original filename, mime type, size, extension; the file on disk is `<uuid v7>.<extension>` |
 | `chat_notification_prefs` | method (`none`/`web`/`email`), frequency (`instant`/`off`), email address |
+| `chat_favourites` | `(user_id, favourite_id)`: the contacts one reader keeps in the shorter list; private to that reader |
 
 Attachments live under `file_storage.path` from the settings. The service writes them; nginx never
 serves that directory. `GET /chat/api/media/{uuid}` checks the cookie and lets RLS decide whether
@@ -56,12 +58,21 @@ All endpoints require the session cookie and the `chat` role. Errors are JSON
 | `DELETE /chat/api/messages/{id}/reactions/{emoji}` | — | the message |
 | `POST /chat/api/messages/{id}/attachments` | multipart field `file` | `201` the message; one file per request |
 | `GET /chat/api/media/{uuid}` | — | the file, inline for images, attachment otherwise |
-| `GET /chat/api/contacts` | — | `{contacts:[{id,name}]}` — users with the chat role, excluding the caller |
+| `GET /chat/api/contacts` | — | `{contacts:[{id,name,favourite}]}` — users with the chat role, excluding the caller |
+| `PUT /chat/api/contacts/{name}/favourite` | `{favourite: true\|false}` | `204`; idempotent. The target must be a chat contact |
 | `GET/PUT /chat/api/preferences` | `{method, frequency, email}` | the saved preference |
 
 A recipient's copy of a message names only their own receipt, and only a replied-to message they
 may read; the sender's copy names every recipient and its read times. The real-time copies are
 built the same way, so a push never shows more than a direct read would.
+
+## Contacts and favourites
+
+`GET /contacts` marks each contact with `favourite`, and the star beside a name toggles it with
+`PUT /contacts/{name}/favourite`. Every user list has two versions, Favourites and All, and the
+page shows Favourites by default when at least one contact is starred — the sidebar, the
+sender/recipient filter selects and the compose recipient picker. A favourite is private: the
+starred person is not told and cannot see the row.
 
 ## WebSocket
 
@@ -115,9 +126,10 @@ install it.
 
 ## Running it
 
-1. Apply the schema update once:
+1. Apply the schema updates once, oldest first:
    ```bash
    psql -h localhost -U postgres -d organizator_prod -f Backend/Server/SQL/Updates/011_chat.sql
+   psql -h localhost -U postgres -d organizator_prod -f Backend/Server/SQL/Updates/012_chat_favourites.sql
    ```
 2. Build and install. The debian package does all of this:
    ```bash

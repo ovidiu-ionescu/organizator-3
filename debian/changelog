@@ -1,3 +1,8 @@
+organizator (0.1.66) UNRELEASED; urgency=medium
+
+  * fixes for chat destination selection
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Sat, 05 Dec 2026 17:00:32 +0100
 organizator (0.1.65) UNRELEASED; urgency=medium
 
   * fixes for chat email notifications

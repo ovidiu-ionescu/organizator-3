@@ -17,6 +17,15 @@ pub struct UserRef {
     pub name: String,
 }
 
+/// Somebody the reader can address, and whether the reader keeps them in the shorter list.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Contact {
+    pub id: i32,
+    pub name: String,
+    pub favourite: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Recipient {
@@ -294,11 +303,16 @@ pub async fn message(client: &Client, requester: &str, id: i32) -> Result<ChatMe
     .await
 }
 
-pub async fn contacts(client: &Client, requester: &str) -> Result<Vec<UserRef>, ChatError> {
+pub async fn contacts(client: &Client, requester: &str) -> Result<Vec<Contact>, ChatError> {
     in_session(client, requester, |requester_id| async move {
         let rows = client
             .query(
-                "SELECT users.id, users.username
+                "SELECT users.id, users.username,
+                        EXISTS (
+                            SELECT 1 FROM chat_favourites favourite
+                             WHERE favourite.user_id = $1
+                               AND favourite.favourite_id = users.id
+                        ) AS favourite
                    FROM users
                    JOIN user_roles ON user_roles.user_id = users.id
                    JOIN roles ON roles.id = user_roles.role_id
@@ -310,11 +324,68 @@ pub async fn contacts(client: &Client, requester: &str) -> Result<Vec<UserRef>, 
             .await?;
         Ok(rows
             .into_iter()
-            .map(|row| UserRef {
+            .map(|row| Contact {
                 id: row.get(0),
                 name: row.get(1),
+                favourite: row.get(2),
             })
             .collect())
+    })
+    .await
+}
+
+/// Add or remove one contact from the reader's favourites.
+///
+/// The target has to be somebody the reader may address: another user holding the chat role.
+/// Repeating the same call is harmless, so a retried request does not need a different answer.
+pub async fn set_favourite(
+    client: &Client,
+    requester: &str,
+    name: &str,
+    favourite: bool,
+) -> Result<(), ChatError> {
+    let name = name.to_string();
+    in_session(client, requester, move |requester_id| async move {
+        let target = client
+            .query_opt(
+                "SELECT users.id
+                   FROM users
+                   JOIN user_roles ON user_roles.user_id = users.id
+                   JOIN roles ON roles.id = user_roles.role_id
+                  WHERE roles.name = 'chat'
+                    AND users.username = $1",
+                &[&name],
+            )
+            .await?
+            .map(|row| row.get::<_, i32>(0));
+        let Some(target) = target else {
+            return Err(ChatError::not_found(format!(
+                "no chat contact named {name}"
+            )));
+        };
+        if target == requester_id {
+            return Err(ChatError::bad_request("you cannot favourite yourself"));
+        }
+
+        if favourite {
+            client
+                .execute(
+                    "INSERT INTO chat_favourites (user_id, favourite_id)
+                     VALUES ($1, $2)
+                     ON CONFLICT (user_id, favourite_id) DO NOTHING",
+                    &[&requester_id, &target],
+                )
+                .await?;
+        } else {
+            client
+                .execute(
+                    "DELETE FROM chat_favourites
+                      WHERE user_id = $1 AND favourite_id = $2",
+                    &[&requester_id, &target],
+                )
+                .await?;
+        }
+        Ok(())
     })
     .await
 }

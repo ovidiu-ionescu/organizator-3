@@ -67,6 +67,15 @@ export async function fetch_contacts(): Promise<Contact[]> {
   return body.contacts;
 }
 
+/** Add or remove one contact from the reader's favourites. */
+export async function set_favourite(name: string, favourite: boolean): Promise<void> {
+  await request(`/chat/api/contacts/${encodeURIComponent(name)}/favourite`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ favourite }),
+  });
+}
+
 export async function fetch_messages(
   filters: Filters,
   before_id?: number,

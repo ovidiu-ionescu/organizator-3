@@ -31,7 +31,7 @@ session_expiry_grace_period = 1200
 [file_storage]
 # Attachments are named <uuid v7>.<original extension> in this directory. The packaged service
 # gets /var/lib/chat-files from systemd's StateDirectory; a checkout uses a temporary one.
-path = "/tmp/chat-files"
+path = "/var/lib/chat-files"
 
 [chat]
 max_message_chars = 10000

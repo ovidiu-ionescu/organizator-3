@@ -52,6 +52,8 @@ export interface ChatMessage {
 export interface Contact {
   id: number;
   name: string;
+  /** Whether the reader keeps this person in the shorter contacts list. */
+  favourite: boolean;
 }
 
 export type NotificationMethod = "none" | "web" | "email";

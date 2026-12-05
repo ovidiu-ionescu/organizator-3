@@ -335,6 +335,23 @@ pub async fn contacts(
     Ok(Json(json!({ "contacts": contacts })).into_response())
 }
 
+#[derive(Debug, Deserialize)]
+pub struct FavouriteForm {
+    favourite: bool,
+}
+
+pub async fn set_favourite(
+    State(_state): State<Arc<AppState>>,
+    axum::Extension(user): axum::Extension<User>,
+    DbConn(client): DbConn,
+    UrlPath(name): UrlPath<String>,
+    Json(form): Json<FavouriteForm>,
+) -> Result<StatusCode, ChatError> {
+    require_chat(&user)?;
+    store::set_favourite(&client, user.id(), &name, form.favourite).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn get_preferences(
     State(_state): State<Arc<AppState>>,
     axum::Extension(user): axum::Extension<User>,

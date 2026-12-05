@@ -22,6 +22,7 @@ export interface SendRequest {
 export class ChatCompose extends HTMLElement {
   private contacts_value: Contact[] = [];
   private selected = new Set<string>();
+  private favourites_only = false;
   private self_name = "";
   private files: File[] = [];
   private reply: ChatMessage | null = null;
@@ -156,6 +157,12 @@ export class ChatCompose extends HTMLElement {
 
   set contacts(value: Contact[]) {
     this.contacts_value = value;
+    this.render_picker();
+  }
+
+  /** Whether the recipient picker offers only the reader's favourites. */
+  set favouritesOnly(value: boolean) {
+    this.favourites_only = value;
     this.render_picker();
   }
 
@@ -394,9 +401,21 @@ export class ChatCompose extends HTMLElement {
 
   private render_picker(): void {
     this.picker.replaceChildren();
-    const available = this.contacts_value.filter((contact) => !this.selected.has(contact.name));
+    const available = this.contacts_value.filter(
+      (contact) =>
+        !this.selected.has(contact.name) &&
+        (!this.favourites_only || contact.favourite),
+    );
     if (available.length === 0) {
-      this.picker.append(el("p", "contact-picker-empty", "No other chat contacts."));
+      this.picker.append(
+        el(
+          "p",
+          "contact-picker-empty",
+          this.favourites_only
+            ? "No favourite contacts left to add. Choose All in the contact list to see everyone."
+            : "No other chat contacts.",
+        ),
+      );
       return;
     }
     for (const contact of available) {

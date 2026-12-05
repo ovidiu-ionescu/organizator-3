@@ -296,6 +296,33 @@ textarea:focus-visible {
   color: var(--muted);
 }
 
+.contact-modes {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 0.5rem;
+}
+
+.contact-mode {
+  flex: 1;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.contact-mode:hover {
+  color: var(--text);
+}
+
+.contact-mode.active {
+  border-color: var(--accent);
+  background: var(--mine);
+  color: var(--text);
+}
+
 .contacts-list {
   list-style: none;
   margin: 0;
@@ -303,6 +330,34 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
+}
+
+.contact-row {
+  display: flex;
+  align-items: center;
+  gap: 0.1rem;
+}
+
+.contact-row .contact {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
+.contact-star {
+  flex: 0 0 auto;
+  padding: 0.1rem 0.25rem;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.contact-star:hover,
+.contact-star[aria-pressed="true"] {
+  color: var(--accent);
 }
 
 .contact {

@@ -17,7 +17,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{State, ws::Utf8Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router, middleware};
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
@@ -126,6 +126,7 @@ async fn main() {
         )
         .route("/media/{id}", get(api::get_media))
         .route("/contacts", get(api::contacts))
+        .route("/contacts/{name}/favourite", put(api::set_favourite))
         .route(
             "/preferences",
             get(api::get_preferences).put(api::put_preferences),

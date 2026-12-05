@@ -11,6 +11,7 @@ import {
   remove_reaction,
   save_preferences,
   send_message,
+  set_favourite,
   upload_attachment,
 } from "./api";
 import { open_app_menu } from "./app-menu";
@@ -18,6 +19,7 @@ import { fetch_me, go_to_login } from "./auth";
 import { ChatCompose } from "./components/compose-box";
 import type { SendRequest } from "./components/compose-box";
 import { ChatContacts } from "./components/contact-list";
+import type { ContactMode } from "./components/contact-list";
 import { ChatMessageItem } from "./components/message-item";
 import { SettingsPanel } from "./components/settings-panel";
 import type { PreferencesRequest } from "./components/settings-panel";
@@ -80,6 +82,7 @@ class ChatApplication {
   private readonly self_name: string;
 
   private contacts: Contact[] = [];
+  private contacts_mode: ContactMode = "all";
   private preferences: Preferences = DEFAULT_PREFERENCES;
   private filters: Filters = empty_filters();
   /** The recipients of the last sent message, offered as a default for five minutes. */
@@ -200,9 +203,14 @@ class ChatApplication {
       ]);
       this.contacts = contacts;
       this.preferences = preferences;
+      this.contacts_mode = contacts.some((contact) => contact.favourite)
+        ? "favourites"
+        : "all";
       this.contacts_list.contacts_now = contacts;
+      this.contacts_list.contact_mode = this.contacts_mode;
       this.settings.preferences = preferences;
       this.compose.contacts = contacts;
+      this.compose.favouritesOnly = this.contacts_mode === "favourites";
       this.fill_selects();
       this.apply_default_recipients();
     } catch (error) {
@@ -242,6 +250,14 @@ class ChatApplication {
       this.update_filters_indicator();
       this.apply_default_recipients();
       void this.load_messages();
+    });
+
+    this.contacts_list.addEventListener("mode-change", (event) => {
+      this.set_contacts_mode((event as CustomEvent<ContactMode>).detail);
+    });
+
+    this.contacts_list.addEventListener("toggle-favourite", (event) => {
+      void this.toggle_favourite((event as CustomEvent<string>).detail);
     });
 
     this.message_list.addEventListener("reply", (event) => {
@@ -639,19 +655,26 @@ class ChatApplication {
   }
 
   private fill_selects(): void {
+    const contacts =
+      this.contacts_mode === "favourites"
+        ? this.contacts.filter((contact) => contact.favourite)
+        : this.contacts;
     for (const select of [this.sender_select, this.recipient_select]) {
       const current = select.value;
       select.replaceChildren();
       const anyone = el("option", "", "Anyone");
       anyone.value = "";
       select.append(anyone);
-      for (const contact of this.contacts) {
+      for (const contact of contacts) {
         const option = el("option", "", contact.name);
         option.value = contact.name;
         select.append(option);
       }
-      select.value = current;
+      // A value the shorter list no longer offers is not a filter that can still be shown.
+      select.value = contacts.some((contact) => contact.name === current) ? current : "";
     }
+    this.filters.sender = this.sender_select.value;
+    this.filters.recipient = this.recipient_select.value;
   }
 
   /**
@@ -666,6 +689,58 @@ class ChatApplication {
       this.last_destination_at,
       Date.now(),
     );
+  }
+
+  private set_contacts_mode(mode: ContactMode): void {
+    this.contacts_mode = mode;
+    this.contacts_list.contact_mode = mode;
+    this.compose.favouritesOnly = mode === "favourites";
+    this.refresh_contact_filters();
+  }
+
+  private async toggle_favourite(name: string): Promise<void> {
+    const contact = this.contacts.find((candidate) => candidate.name === name);
+    if (contact === undefined) return;
+    const wanted = !contact.favourite;
+    // The lists change at once; a refused request puts the star and the lists back.
+    contact.favourite = wanted;
+    this.refresh_contacts();
+    try {
+      await set_favourite(name, wanted);
+    } catch (error) {
+      contact.favourite = !wanted;
+      this.refresh_contacts();
+      this.show_status("Could not save the favourite.", true);
+      log_warn("could not save a favourite", error);
+    }
+  }
+
+  /**
+   * Redraw every list that shows contacts after one became or stopped being a favourite. When
+   * the last favourite is removed while the short list is showing, fall back to All: there is
+   * nothing left for Favourites to show.
+   */
+  private refresh_contacts(): void {
+    if (
+      this.contacts_mode === "favourites" &&
+      !this.contacts.some((contact) => contact.favourite)
+    ) {
+      this.contacts_mode = "all";
+      this.contacts_list.contact_mode = "all";
+      this.compose.favouritesOnly = false;
+    }
+    this.contacts_list.contacts_now = this.contacts;
+    this.compose.contacts = this.contacts;
+    this.refresh_contact_filters();
+  }
+
+  /** Rebuild the filters after the visible contact list changed, reloading if one disappeared. */
+  private refresh_contact_filters(): void {
+    const previous = `${this.filters.sender}\n${this.filters.recipient}`;
+    this.fill_selects();
+    if (`${this.filters.sender}\n${this.filters.recipient}` !== previous) {
+      void this.load_messages();
+    }
   }
 
   private clear_filters(): void {
