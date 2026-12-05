@@ -80,6 +80,7 @@ describe("The app menu", () => {
     expect(document.querySelector("dialog")?.open).to.be.true;
     expect(entries()).to.deep.equal([
       "Calendar",
+      "Chat",
       "Videocall",
       "User administration",
       "Cache all memos on this device",
@@ -98,6 +99,7 @@ describe("The app menu", () => {
     }));
     expect(with_icon.filter(entry => entry.icon !== null)).to.deep.equal([
       {label: "Calendar", icon: "/images/ic_today_48px.svg"},
+      {label: "Chat", icon: "/images/ic_chat_48px.svg"},
       {label: "Videocall", icon: "/images/ic_videocam_48px.svg"},
       {label: "User administration", icon: "/images/ic_people_48px.svg"},
     ]);

@@ -79,6 +79,7 @@ describe('AppMenu', () => {
     expect(labels()).toEqual([
       'Memos',
       'Calendar',
+      'Chat',
       'Videocall',
       'Memo Maintenance',
       'Journal',
@@ -99,7 +100,7 @@ describe('AppMenu', () => {
     expect(document.activeElement).toBe(trigger());
   });
 
-  it('reaches the calendar, the videocall app, the maintenance page and the journal', () => {
+  it('reaches the calendar, the chat, the videocall app, the maintenance page and the journal', () => {
     open();
     entries()[1].click();
     fixture.detectChanges();
@@ -116,18 +117,29 @@ describe('AppMenu', () => {
     entries()[4].click();
     fixture.detectChanges();
 
-    expect(went).toEqual(['/calendar', '/videocall/', '/memo/$$$admin', '/journal']);
+    open();
+    entries()[5].click();
+    fixture.detectChanges();
+
+    expect(went).toEqual([
+      '/calendar',
+      '/chat/',
+      '/videocall/',
+      '/memo/$$$admin',
+      '/journal',
+    ]);
   });
 
-  it('gives the videocall entry its camera picture', () => {
+  it('gives the chat and videocall entries their pictures', () => {
     open();
 
     expect(entries()[2].querySelector('svg path')?.getAttribute('d')).toBeTruthy();
+    expect(entries()[3].querySelector('svg path')?.getAttribute('d')).toBeTruthy();
   });
 
   it('signs out from the menu', () => {
     open();
-    entries()[5].click();
+    entries()[6].click();
     fixture.detectChanges();
 
     expect(went).toEqual(['log out']);

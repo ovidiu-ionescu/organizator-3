@@ -1,5 +1,7 @@
 /etc/identity-organizator
 /etc/organizator-server
+/etc/chat-server
 /var/www/organizator.ro/
 /var/www/organizator.ro/files
+/var/www/organizator.ro/chat
 

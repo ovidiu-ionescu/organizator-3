@@ -1,4 +1,29 @@
-organizator (0.1.60) UNRELEASED; urgency=medium
+organizator (0.1.65) UNRELEASED; urgency=medium
+
+  * fixes for chat email notifications
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Fri, 04 Dec 2026 23:13:24 +0100
+organizator (0.1.64) UNRELEASED; urgency=medium
+
+  * fixes for chat ergonomics
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Tue, 01 Dec 2026 22:00:49 +0100
+organizator (0.1.63) UNRELEASED; urgency=medium
+
+  * fixes for adding images in chat
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Tue, 01 Dec 2026 19:56:11 +0100
+organizator (0.1.62) UNRELEASED; urgency=medium
+
+  * fixes for chat module
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Tue, 01 Dec 2026 18:41:17 +0100
+organizator (0.1.61) UNRELEASED; urgency=medium
+
+  * added the chat module
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Mon, 30 Nov 2026 22:35:58 +0100
+organizator (0.1.61) UNRELEASED; urgency=medium
 
   * can add extra stun servers in the settings, for videocall
 

@@ -1,0 +1,24 @@
+{
+  "name": "organizator_chat",
+  "version": "1.0.0",
+  "description": "Chat for Organizator",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "prebuild": "rm -rf src/pkg && cp -r ../organizator-wasm/pkg src/pkg",
+    "build": "tsc --noEmit && vite build",
+    "predev": "rm -rf src/pkg && cp -r ../organizator-wasm/pkg src/pkg",
+    "dev": "vite",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "author": "Ovidiu Ionescu",
+  "license": "GPL-3.0-or-later",
+  "devDependencies": {
+    "typescript": "^6.0.2",
+    "vite": "^8.3.2",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^4.1.2"
+  }
+}

@@ -61,6 +61,11 @@ const default_entries = (): MenuEntry[] => [
   {label: "Memos", run: (_progress, close) => (close(), go_to("/memo/"))},
   {label: "Calendar", run: (_progress, close) => (close(), go_to("/calendar"))},
   {
+    label: "Chat",
+    icon: "/images/ic_chat_48px.svg",
+    run: (_progress, close) => (close(), go_to("/chat/")),
+  },
+  {
     label: "Videocall",
     icon: "/images/ic_videocam_48px.svg",
     run: (_progress, close) => (close(), go_to("/videocall/")),

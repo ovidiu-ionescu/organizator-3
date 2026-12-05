@@ -18,6 +18,10 @@
 export const PWA_NAVIGATION_DENYLIST: RegExp[] = [
   // The administration app, on the same origin: its own pages, not this app's.
   /^\/user[/-]admin\//,
+  // The chat app, on the same origin. Its pages, its API and its socket belong to the chat
+  // service; without this a browser with the memo worker installed opens /chat/ and is handed
+  // memo.html instead of the chat.
+  /^\/chat(?:\/|$)/,
   // The videocall app, on the same origin too. Its pages and its signaling socket belong to the
   // videocall service; without this a browser with the memo worker installed opens /videocall/
   // and is handed memo.html instead of the call screen.
@@ -83,6 +87,8 @@ export const PWA_EXTRA_PRECACHE: string[] = [
   '/images/ic_insert_comment_48px.svg',
   // The menu entry to the user administration app.
   '/images/ic_people_48px.svg',
+  // The menu entry to the chat app.
+  '/images/ic_chat_48px.svg',
   // The menu entry to the videocall app.
   '/images/ic_videocam_48px.svg',
   '/images/check_box-white-48dp.svg',

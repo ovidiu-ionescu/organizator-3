@@ -1,6 +1,7 @@
 [workspace]
 
 members = [
+    "chat-server",
     "identity-organizator",
     "lib-axum-organizator", "organizator-server", "videocall-server",
  ]
@@ -42,5 +43,5 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 utoipa = { version = "6.0", features = ["uuid", "preserve_order", "preserve_path_order", "axum_extras"] }
 utoipa-axum = "0"
 utoipa-swagger-ui = { version = "10", features = ["axum"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
 

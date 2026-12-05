@@ -1,0 +1,749 @@
+import {
+  ApiError,
+  add_reaction,
+  delete_message,
+  edit_message,
+  fetch_contacts,
+  fetch_message,
+  fetch_messages,
+  fetch_preferences,
+  mark_read,
+  remove_reaction,
+  save_preferences,
+  send_message,
+  upload_attachment,
+} from "./api";
+import { open_app_menu } from "./app-menu";
+import { fetch_me, go_to_login } from "./auth";
+import { ChatCompose } from "./components/compose-box";
+import type { SendRequest } from "./components/compose-box";
+import { ChatContacts } from "./components/contact-list";
+import { ChatMessageItem } from "./components/message-item";
+import { SettingsPanel } from "./components/settings-panel";
+import type { PreferencesRequest } from "./components/settings-panel";
+import { button, el } from "./dom";
+import { default_recipients } from "./destinations";
+import { empty_filters, filter_is_active, matches_filters } from "./filters";
+import type { Filters } from "./filters";
+import { log_error, log_info, log_warn } from "./log";
+import { load_markdown } from "./markdown";
+import { mark_own_read, reacted_with, unread_ids, upsert_message } from "./state";
+import type { ChatMessage, Contact, Preferences, ServerEvent } from "./types";
+import { ChatSocket, socket_url } from "./ws";
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "chat-compose": ChatCompose;
+    "chat-contacts": ChatContacts;
+    "chat-message-item": ChatMessageItem;
+    "chat-settings": SettingsPanel;
+  }
+}
+
+const HISTORY_PAGE = 100;
+const SEARCH_DEBOUNCE_MS = 350;
+const READ_DEBOUNCE_MS = 250;
+
+const DEFAULT_PREFERENCES: Preferences = {
+  method: "web",
+  frequency: "instant",
+  email: null,
+};
+
+export async function start(root: HTMLElement): Promise<void> {
+  root.replaceChildren(el("p", "boot", "Checking your session…"));
+  const me = await fetch_me();
+  switch (me.kind) {
+    case "unauthenticated":
+      go_to_login();
+      return;
+    case "error":
+      log_error("chat could not start", me.message);
+      show_boot_error(root, me.message);
+      return;
+    case "ok": {
+      // The markdown renderer is started before the first message is drawn, so a body never
+      // flashes as text. A failure is not fatal: the page shows the markdown as written.
+      try {
+        await load_markdown();
+      } catch (error) {
+        log_warn("markdown renderer did not load; showing message text", error);
+      }
+      const app = new ChatApplication(root, me.name);
+      await app.start();
+    }
+  }
+}
+
+class ChatApplication {
+  private readonly root: HTMLElement;
+  private readonly self_name: string;
+
+  private contacts: Contact[] = [];
+  private preferences: Preferences = DEFAULT_PREFERENCES;
+  private filters: Filters = empty_filters();
+  /** The recipients of the last sent message, offered as a default for five minutes. */
+  private last_destination: string[] = [];
+  private last_destination_at = 0;
+  private messages: ChatMessage[] = [];
+  private socket: ChatSocket | null = null;
+  private ever_connected = false;
+  private read_timer: number | null = null;
+  private search_timer: number | null = null;
+
+  private readonly contacts_list: ChatContacts;
+  private readonly compose: ChatCompose;
+  private readonly settings: SettingsPanel;
+  private readonly message_list: HTMLElement;
+  private readonly load_more: HTMLButtonElement;
+  private readonly status_line: HTMLElement;
+  private readonly connection_line: HTMLElement;
+  private readonly toolbar: HTMLElement;
+  private readonly filters_button: HTMLButtonElement;
+  private readonly search: HTMLInputElement;
+  private readonly sender_select: HTMLSelectElement;
+  private readonly recipient_select: HTMLSelectElement;
+  private readonly from_input: HTMLInputElement;
+  private readonly to_input: HTMLInputElement;
+
+  constructor(root: HTMLElement, self_name: string) {
+    this.root = root;
+    this.self_name = self_name;
+
+    const shell = el("div", "chat-shell");
+    const header = el("header", "chat-header");
+    this.connection_line = el("span", "connection", "Connecting…");
+    this.filters_button = button("", "button filters-open");
+    this.filters_button.setAttribute("aria-label", "Search and filters");
+    this.filters_button.setAttribute("aria-expanded", "false");
+    this.filters_button.setAttribute("aria-controls", "chat-filters");
+    const search_icon = el("img", "header-icon");
+    search_icon.src = "/images/ic_search_48px.svg";
+    search_icon.alt = "";
+    this.filters_button.append(search_icon);
+    const settings_button = button("Notifications", "button settings-open");
+    const menu_button = button("⋮", "button menu-open");
+    menu_button.setAttribute("aria-label", "More");
+    menu_button.setAttribute("aria-haspopup", "dialog");
+    const actions = el("div", "header-actions");
+    actions.append(this.filters_button, settings_button, menu_button);
+    header.append(
+      el("h1", "chat-title", "Chat"),
+      this.connection_line,
+      actions,
+    );
+
+    this.search = el("input", "field chat-search");
+    this.search.type = "search";
+    this.search.placeholder = "Search messages";
+    this.search.setAttribute("aria-label", "Search messages");
+    this.sender_select = el("select", "field");
+    this.sender_select.setAttribute("aria-label", "Filter by sender");
+    this.recipient_select = el("select", "field");
+    this.recipient_select.setAttribute("aria-label", "Filter by recipient");
+    this.from_input = el("input", "field");
+    this.from_input.type = "date";
+    this.from_input.setAttribute("aria-label", "Messages since");
+    this.to_input = el("input", "field");
+    this.to_input.type = "date";
+    this.to_input.setAttribute("aria-label", "Messages until");
+    const clear = button("Clear", "button");
+    clear.addEventListener("click", () => this.clear_filters());
+
+    this.toolbar = el("div", "chat-toolbar");
+    this.toolbar.id = "chat-filters";
+    this.toolbar.append(
+      labelled("Search", this.search),
+      labelled("From", this.sender_select),
+      labelled("To", this.recipient_select),
+      labelled("Since", this.from_input),
+      labelled("Until", this.to_input),
+      clear,
+    );
+
+    this.status_line = el("p", "chat-status");
+    this.status_line.setAttribute("role", "status");
+    this.status_line.setAttribute("aria-live", "polite");
+
+    this.contacts_list = document.createElement("chat-contacts");
+    this.message_list = el("div", "message-list");
+    this.message_list.setAttribute("role", "log");
+    this.message_list.setAttribute("aria-live", "polite");
+    this.message_list.setAttribute("aria-relevant", "additions");
+
+    this.load_more = button("Load older messages", "button load-more");
+    this.load_more.hidden = true;
+
+    this.compose = document.createElement("chat-compose");
+    this.compose.selfName = self_name;
+    this.settings = document.createElement("chat-settings");
+
+    const conversation = el("section", "conversation");
+    conversation.setAttribute("aria-label", "Messages");
+    // Newest is at the bottom, so "older" is above the list, where the reader scrolls to reach
+    // it, rather than after the newest message.
+    conversation.append(this.load_more, this.message_list, this.compose);
+
+    const main = el("div", "chat-main");
+    main.append(this.contacts_list, conversation);
+    shell.append(header, this.toolbar, this.status_line, main, this.settings);
+    root.replaceChildren(shell);
+
+    this.wire(settings_button, menu_button);
+  }
+
+  async start(): Promise<void> {
+    try {
+      const [contacts, preferences] = await Promise.all([
+        fetch_contacts(),
+        fetch_preferences(),
+      ]);
+      this.contacts = contacts;
+      this.preferences = preferences;
+      this.contacts_list.contacts_now = contacts;
+      this.settings.preferences = preferences;
+      this.compose.contacts = contacts;
+      this.fill_selects();
+      this.apply_default_recipients();
+    } catch (error) {
+      this.handle_start_error(error);
+      return;
+    }
+
+    await this.load_messages();
+    this.connect_socket();
+    log_info("chat ready", { user: this.self_name, contacts: this.contacts.length });
+  }
+
+  private wire(
+    settings_button: HTMLButtonElement,
+    menu_button: HTMLButtonElement,
+  ): void {
+    settings_button.addEventListener("click", () => this.settings.open());
+    menu_button.addEventListener("click", () => open_app_menu());
+    this.filters_button.addEventListener("click", () => {
+      const open = this.toolbar.classList.toggle("open");
+      this.filters_button.setAttribute("aria-expanded", String(open));
+      if (open) {
+        // On a phone the toolbar was display:none and its controls had no layout; focus the
+        // first one so opening it is also the keyboard's way in.
+        this.search.focus();
+      }
+    });
+
+    this.compose.addEventListener("send", (event) => {
+      void this.send((event as CustomEvent<SendRequest>).detail);
+    });
+
+    this.contacts_list.addEventListener("pick-contact", (event) => {
+      const name = (event as CustomEvent<string>).detail;
+      this.filters.with = this.filters.with === name ? "" : name;
+      this.contacts_list.active_name = this.filters.with;
+      this.update_filters_indicator();
+      this.apply_default_recipients();
+      void this.load_messages();
+    });
+
+    this.message_list.addEventListener("reply", (event) => {
+      const { message } = (event as CustomEvent<{ message: ChatMessage }>).detail;
+      this.compose.replyTo = message;
+      this.compose.focus();
+    });
+    this.message_list.addEventListener("jump-to-message", (event) => {
+      const id = (event as CustomEvent<number>).detail;
+      void this.jump_to_message(id);
+    });
+    this.message_list.addEventListener("edit-save", (event) => {
+      const { message, body } = (
+        event as CustomEvent<{ message: ChatMessage; body: string }>
+      ).detail;
+      void this.run(
+        () => edit_message(message.id, body),
+        "The message was changed.",
+        "Could not change the message.",
+      );
+    });
+    this.message_list.addEventListener("delete", (event) => {
+      const { message } = (event as CustomEvent<{ message: ChatMessage }>).detail;
+      if (!window.confirm("Delete this message? The recipients will see that it was deleted.")) {
+        return;
+      }
+      void this.run(
+        () => delete_message(message.id),
+        "The message was deleted.",
+        "Could not delete the message.",
+      );
+    });
+    this.message_list.addEventListener("toggle-reaction", (event) => {
+      const { message, emoji } = (
+        event as CustomEvent<{ message: ChatMessage; emoji: string }>
+      ).detail;
+      const call = reacted_with(message, emoji, this.self_name)
+        ? () => remove_reaction(message.id, emoji)
+        : () => add_reaction(message.id, emoji);
+      void this.run(call, "", "Could not change the reaction.");
+    });
+    this.message_list.addEventListener("react", (event) => {
+      const { message, emoji } = (
+        event as CustomEvent<{ message: ChatMessage; emoji: string }>
+      ).detail;
+      void this.run(
+        () => add_reaction(message.id, emoji),
+        "",
+        "Could not add the reaction.",
+      );
+    });
+
+    this.settings.addEventListener("save-preferences", (event) => {
+      const request = (event as CustomEvent<PreferencesRequest>).detail;
+      void this.save_preferences(request);
+    });
+
+    this.load_more.addEventListener("click", () => {
+      const last = this.messages[this.messages.length - 1];
+      if (last !== undefined) void this.load_messages(last.id);
+    });
+
+    this.search.addEventListener("input", () => {
+      if (this.search_timer !== null) window.clearTimeout(this.search_timer);
+      this.search_timer = window.setTimeout(() => {
+        this.search_timer = null;
+        this.filters.q = this.search.value;
+        this.update_filters_indicator();
+        void this.load_messages();
+      }, SEARCH_DEBOUNCE_MS);
+    });
+    this.sender_select.addEventListener("change", () => {
+      this.filters.sender = this.sender_select.value;
+      this.update_filters_indicator();
+      void this.load_messages();
+    });
+    this.recipient_select.addEventListener("change", () => {
+      this.filters.recipient = this.recipient_select.value;
+      this.update_filters_indicator();
+      void this.load_messages();
+    });
+    this.from_input.addEventListener("change", () => {
+      this.filters.from = this.from_input.value;
+      this.update_filters_indicator();
+      void this.load_messages();
+    });
+    this.to_input.addEventListener("change", () => {
+      this.filters.to = this.to_input.value;
+      this.update_filters_indicator();
+      void this.load_messages();
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") this.schedule_read();
+    });
+  }
+
+  private async load_messages(before_id?: number): Promise<void> {
+    this.show_status("Loading…", false);
+    try {
+      const fetched = await fetch_messages(this.filters, before_id);
+      if (before_id === undefined) {
+        this.messages = fetched;
+      } else {
+        let merged = this.messages;
+        for (const message of fetched) merged = upsert_message(merged, message);
+        this.messages = merged;
+      }
+      // A fresh query opens at the newest message, which is the bottom. An older page is
+      // inserted above and the reader keeps looking at the same words.
+      this.render_messages(before_id === undefined ? "bottom" : "anchor");
+      this.load_more.hidden = fetched.length < HISTORY_PAGE;
+      this.show_status("", false);
+      this.schedule_read();
+    } catch (error) {
+      this.handle_api_error(error, "Could not load the messages.");
+    }
+  }
+
+  private async send(request: SendRequest): Promise<void> {
+    this.compose.busy_now = true;
+    try {
+      const created = await send_message(
+        request.body,
+        request.recipients,
+        request.replyToId,
+      );
+      this.messages = upsert_message(this.messages, created);
+      this.render_messages("bottom");
+      this.last_destination = [...request.recipients];
+      this.last_destination_at = Date.now();
+      this.compose.clear();
+      this.apply_default_recipients();
+
+      const failures: string[] = [];
+      let latest = created;
+      for (const file of request.files) {
+        try {
+          latest = await upload_attachment(created.id, file);
+          this.messages = upsert_message(this.messages, latest);
+          this.render_messages("bottom");
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          failures.push(`${file.name}: ${reason}`);
+        }
+      }
+
+      if (failures.length > 0) {
+        this.show_status(
+          `The message was sent, but an attachment failed — ${failures.join("; ")}`,
+          true,
+        );
+      } else {
+        this.show_status("Message sent.", false);
+      }
+    } catch (error) {
+      this.handle_api_error(error, "Could not send the message.");
+    } finally {
+      this.compose.busy_now = false;
+    }
+  }
+
+  /**
+   * Follow a reply quote to the message it answers. The original is usually already in the
+   * loaded history; when it is older than the page, or the active filter left it out, the one
+   * message is fetched and placed in the list so there is something to jump to.
+   */
+  private async jump_to_message(id: number): Promise<void> {
+    if (this.messages.some((message) => message.id === id)) {
+      this.scroll_to_message(id);
+      return;
+    }
+
+    try {
+      const message = await fetch_message(id);
+      this.messages = upsert_message(this.messages, message);
+      this.render_messages("keep");
+      this.scroll_to_message(id);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        this.show_status("The original message is not available.", true);
+        return;
+      }
+      this.handle_api_error(error, "Could not open the original message.");
+    }
+  }
+
+  private scroll_to_message(id: number): void {
+    const item = this.message_list.querySelector<HTMLElement>(
+      `chat-message-item[data-message-id="${id}"]`,
+    );
+    if (item === null) {
+      this.show_status("The original message is not in the loaded history.", true);
+      return;
+    }
+    item.scrollIntoView({ block: "center", behavior: "smooth" });
+    // Restarting the class is what makes a second click on the same quote flash again.
+    item.classList.remove("jump-target");
+    void item.offsetWidth;
+    item.classList.add("jump-target");
+    window.setTimeout(() => item.classList.remove("jump-target"), 2600);
+  }
+
+  /** Show the result of one message action without letting two run interleaved. */
+  private async run(
+    action: () => Promise<ChatMessage>,
+    success: string,
+    failure: string,
+  ): Promise<void> {
+    try {
+      const message = await action();
+      this.messages = upsert_message(this.messages, message);
+      this.render_messages();
+      if (success !== "") this.show_status(success, false);
+    } catch (error) {
+      this.handle_api_error(error, failure);
+    }
+  }
+
+  private async save_preferences(request: PreferencesRequest): Promise<void> {
+    try {
+      const saved = await save_preferences(
+        request.method,
+        request.frequency,
+        request.email,
+      );
+      this.preferences = saved;
+      this.settings.preferences = saved;
+      this.settings.close();
+      this.show_status("Notification preferences saved.", false);
+    } catch (error) {
+      const message =
+        error instanceof ApiError ? error.message : "Could not save the preferences.";
+      this.settings.show_status(message, true);
+    }
+  }
+
+  /**
+   * Draw the history oldest first, so the newest message is at the bottom where a chat puts it.
+   *
+   * `this.messages` stays newest first because that is the order the server pages in and the
+   * order `beforeId` walks. The scroll mode says what should happen to the reader's position:
+   * a fresh page opens at the bottom, a page of older messages is inserted above without moving
+   * the words in view, and a new message follows only when the reader was already at the bottom.
+   */
+  private render_messages(mode: "bottom" | "anchor" | "follow" | "keep" = "keep"): void {
+    const list = this.message_list;
+    const previous_height = list.scrollHeight;
+    const previous_top = list.scrollTop;
+    const was_at_bottom = previous_height - previous_top - list.clientHeight < 80;
+
+    const existing = new Map<number, ChatMessageItem>();
+    for (const child of Array.from(list.children)) {
+      if (child instanceof ChatMessageItem) {
+        existing.set(Number(child.dataset.messageId), child);
+      }
+    }
+
+    const ordered: ChatMessageItem[] = [];
+    for (const message of [...this.messages].reverse()) {
+      let item = existing.get(message.id);
+      if (item === undefined) {
+        item = document.createElement("chat-message-item");
+        item.dataset.messageId = String(message.id);
+        item.selfName = this.self_name;
+      }
+      item.message = message;
+      ordered.push(item);
+    }
+
+    if (ordered.length === 0) {
+      list.replaceChildren(el("p", "chat-empty", "No messages yet."));
+    } else {
+      list.replaceChildren(...ordered);
+    }
+
+    if (mode === "bottom" || (mode === "follow" && was_at_bottom)) {
+      list.scrollTop = list.scrollHeight;
+    } else if (mode === "anchor") {
+      // Older messages were added above: move the scroll by exactly the height they added, so
+      // the message the reader was looking at stays where it was.
+      list.scrollTop = previous_top + (list.scrollHeight - previous_height);
+    } else {
+      list.scrollTop = previous_top;
+    }
+  }
+
+  private connect_socket(): void {
+    this.socket = new ChatSocket(socket_url(), {
+      on_event: (event) => this.on_socket(event),
+      on_state: (connected) => this.set_connected(connected),
+    });
+    this.socket.connect();
+  }
+
+  private on_socket(event: ServerEvent): void {
+    switch (event.type) {
+      case "message": {
+        const present = this.messages.some((message) => message.id === event.message.id);
+        if (!matches_filters(event.message, this.filters)) {
+          if (present) {
+            this.messages = this.messages.filter(
+              (message) => message.id !== event.message.id,
+            );
+            this.render_messages();
+          }
+          return;
+        }
+        this.messages = upsert_message(this.messages, event.message);
+        // A new message at the bottom follows only a reader who is already there; somebody
+        // reading older messages is not pulled away from them.
+        this.render_messages("follow");
+        if (event.message.sender.name !== this.self_name) this.schedule_read();
+        return;
+      }
+      case "notification":
+        this.show_notification(event.message);
+        return;
+      case "ready":
+      case "pong":
+        return;
+    }
+  }
+
+  private set_connected(connected: boolean): void {
+    this.connection_line.textContent = connected ? "Connected" : "Reconnecting…";
+    this.connection_line.classList.toggle("offline", !connected);
+    if (connected) {
+      // A socket that was down may have missed messages; the history is the authority.
+      if (this.ever_connected) void this.load_messages();
+      this.ever_connected = true;
+    }
+  }
+
+  private show_notification(message: ChatMessage): void {
+    if (this.preferences.frequency === "off") return;
+    if (this.preferences.method !== "web") return;
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    if (!document.hidden) return;
+
+    const body = message.deleted
+      ? "This message was deleted."
+      : message.body.trim() === ""
+        ? "Sent you an attachment."
+        : message.body.replace(/\s+/g, " ").slice(0, 140);
+    // Chrome on Android refuses `new Notification` entirely and allows only the service
+    // worker's own showNotification; the page notification remains the fallback for browsers
+    // where the worker is not registered (a development server, for instance).
+    void (async () => {
+      try {
+        const registration =
+          "serviceWorker" in navigator
+            ? await navigator.serviceWorker.getRegistration("/chat/")
+            : undefined;
+        const options: NotificationOptions = {
+          body,
+          tag: `chat-${message.id}`,
+          icon: "/chat/pwa-icon-192.png",
+        };
+        if (registration !== undefined) {
+          await registration.showNotification(message.sender.name, options);
+          return;
+        }
+        const notice = new Notification(message.sender.name, options);
+        notice.onclick = () => {
+          window.focus();
+          notice.close();
+        };
+      } catch (error) {
+        log_warn("could not show a browser notification", error);
+      }
+    })();
+  }
+
+  private schedule_read(): void {
+    if (document.visibilityState !== "visible") return;
+    if (this.read_timer !== null) return;
+    this.read_timer = window.setTimeout(() => {
+      this.read_timer = null;
+      this.mark_visible_read();
+    }, READ_DEBOUNCE_MS);
+  }
+
+  private mark_visible_read(): void {
+    if (document.visibilityState !== "visible") return;
+    const unread = unread_ids(this.messages, this.self_name);
+    if (unread.length === 0) return;
+
+    const marked = mark_own_read(this.messages, this.self_name, Date.now());
+    this.messages = marked.messages;
+    this.render_messages();
+    void mark_read(marked.ids).catch((error) => {
+      log_warn("could not mark the messages read", error);
+    });
+  }
+
+  private fill_selects(): void {
+    for (const select of [this.sender_select, this.recipient_select]) {
+      const current = select.value;
+      select.replaceChildren();
+      const anyone = el("option", "", "Anyone");
+      anyone.value = "";
+      select.append(anyone);
+      for (const contact of this.contacts) {
+        const option = el("option", "", contact.name);
+        option.value = contact.name;
+        select.append(option);
+      }
+      select.value = current;
+    }
+  }
+
+  /**
+   * What a fresh compose box starts with: the person whose conversation is open, or the last
+   * destination while it is less than five minutes old. A reader can always change it; the
+   * default only fills an empty box.
+   */
+  private apply_default_recipients(): void {
+    this.compose.defaultRecipients = default_recipients(
+      this.filters.with,
+      this.last_destination,
+      this.last_destination_at,
+      Date.now(),
+    );
+  }
+
+  private clear_filters(): void {
+    this.filters = empty_filters();
+    this.search.value = "";
+    this.sender_select.value = "";
+    this.recipient_select.value = "";
+    this.from_input.value = "";
+    this.to_input.value = "";
+    this.contacts_list.active_name = "";
+    this.update_filters_indicator();
+    void this.load_messages();
+  }
+
+  /** A hidden filter must not be a forgotten one: the search icon says one is in force. */
+  private update_filters_indicator(): void {
+    const active = filter_is_active(this.filters);
+    this.filters_button.classList.toggle("active", active);
+    this.filters_button.setAttribute(
+      "aria-label",
+      active ? "Search and filters (active)" : "Search and filters",
+    );
+  }
+
+  private show_status(text: string, error: boolean): void {
+    this.status_line.textContent = text;
+    this.status_line.classList.toggle("error", error);
+  }
+
+  private handle_api_error(error: unknown, fallback: string): void {
+    if (error instanceof ApiError && error.status === 401) {
+      go_to_login();
+      return;
+    }
+    if (error instanceof ApiError && error.status === 403) {
+      this.show_status(
+        error.message || "You do not have the chat role.",
+        true,
+      );
+      return;
+    }
+    const message = error instanceof Error ? error.message : fallback;
+    this.show_status(message, true);
+  }
+
+  private handle_start_error(error: unknown): void {
+    if (error instanceof ApiError && error.status === 401) {
+      go_to_login();
+      return;
+    }
+    if (error instanceof ApiError && error.status === 403) {
+      show_boot_error(
+        this.root,
+        error.message || "Your account does not have the chat role.",
+      );
+      return;
+    }
+    const message =
+      error instanceof Error ? error.message : "Could not reach the chat service.";
+    show_boot_error(this.root, message);
+  }
+}
+
+function labelled(text: string, control: HTMLElement): HTMLElement {
+  const label = el("label", "filter");
+  label.append(el("span", "filter-label", text), control);
+  return label;
+}
+
+function show_boot_error(root: HTMLElement, message: string): void {
+  const panel = el("div", "boot-error");
+  panel.setAttribute("role", "alert");
+  const retry = button("Try again", "button primary");
+  retry.addEventListener("click", () => void start(root));
+  panel.append(
+    el("h1", "", "The chat did not start"),
+    el("p", "", message),
+    retry,
+  );
+  root.replaceChildren(panel);
+}

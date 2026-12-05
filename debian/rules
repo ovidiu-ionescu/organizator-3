@@ -26,6 +26,13 @@ override_dh_auto_build:
 		npm run build'
 	cd Backend/Server && $(CARGO) build --release --workspace
 	cd Frontend/organizator-wasm && $(WASM_PACKAGER) build --release --target web
+	# After the wasm build: the chat's prebuild copies ../organizator-wasm/pkg into src/pkg.
+	cd Frontend/chat && \
+	  /bin/bash -c 'export NVM_DIR="$(NVM_DIR)"; \
+	  [ -s "$$NVM_DIR/nvm.sh" ] && . "$$NVM_DIR/nvm.sh"; \
+	  nvm use default; \
+	  npm ci && \
+		npm run build'
 	cd Frontend/Memo && \
 	  /bin/bash -c 'export NVM_DIR="$(NVM_DIR)"; \
 	  [ -s "$$NVM_DIR/nvm.sh" ] && . "$$NVM_DIR/nvm.sh"; \

@@ -8,10 +8,12 @@ systemctl daemon-reload
 systemctl enable identity-organizator.service
 systemctl enable organizator-server.service
 systemctl enable videocall-server.service
+systemctl enable chat-server.service
 
 # Start them now
 systemctl start identity-organizator.service
 systemctl start organizator-server.service
 systemctl start videocall-server.service
+systemctl start chat-server.service
 
 exit 0

@@ -27,8 +27,15 @@ export const memo_menu_entries = (): MenuEntry[] => [
     icon: "/images/ic_today_48px.svg",
     run: (_progress, close) => (close(), window.location.assign("/calendar")),
   },
-  // The call screen, beside the calendar and wearing the camera it opens. Like the calendar it is
-  // a page of its own, so this leaves the document.
+  // The chat, beside the calendar and before the call screen it belongs with. Like the calendar
+  // it is a page of its own, so this leaves the document.
+  {
+    label: "Chat",
+    icon: "/images/ic_chat_48px.svg",
+    run: (_progress, close) => (close(), window.location.assign("/chat/")),
+  },
+  // The call screen, wearing the camera it opens. Like the calendar it is a page of its own, so
+  // this leaves the document.
   {
     label: "Videocall",
     icon: "/images/ic_videocam_48px.svg",

@@ -1,0 +1,48 @@
+api_ip = "127.0.0.1:8084"
+
+# The browser sends the origin it loaded the page from. Empty means "do not check"; the deployed
+# service names its own origins. The Vite entries are for local development through its proxy.
+allowed_origins = [
+  "https://organizator.ro",
+  "https://pillow.organizator.ro",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+]
+
+[postgres]
+host = "orgdb.lab"
+port = 5432
+user = "organizator_prod"
+dbname = "organizator_prod"
+application_name = "chat-server"
+# password comes from the environment variable POSTGRES_PASSWORD or the postgres_password
+# systemd credential (LoadCredentialEncrypted in the unit)
+
+[security]
+# The identity service signs the same cookie the memo app uses.
+public_key_url = "http://localhost:8080/public"
+# The identity service's lifetimes. This server only validates tokens; it does not mint or
+# refresh them, so these are here for the shared type and for a deployment that later refreshes.
+long_session_expiry = 604800
+long_session_expiry_grace_period = 345600
+session_expiry = 3600
+session_expiry_grace_period = 1200
+
+[file_storage]
+# Attachments are named <uuid v7>.<original extension> in this directory. The packaged service
+# gets /var/lib/chat-files from systemd's StateDirectory; a checkout uses a temporary one.
+path = "/tmp/chat-files"
+
+[chat]
+max_message_chars = 10000
+max_attachment_bytes = 26214400
+max_recipients = 50
+history_limit = 100
+
+[email]
+# Plain SMTP to a relay on this host. Off until there is one; see email.rs for what it is not
+# (there is no TLS and no AUTH, so it must not point at a remote server).
+enabled = true
+smtp_host = "10.0.0.3"
+smtp_port = 2525
+from_address = "chat@organizator.ro"

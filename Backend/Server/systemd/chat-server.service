@@ -1,0 +1,22 @@
+[Unit]
+Description=Organizator Chat Service
+After=network.target identity-organizator.service
+BindsTo=identity-organizator.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/bin/chat-server
+# The database password, the same secret the memo and identity services read. The unit fails to
+# start if the encrypted file is missing; create it with systemd-creds before enabling this.
+LoadCredentialEncrypted=postgres_password:/etc/credstore/postgres_password
+# Attachments live here. StateDirectory makes it writable under ProtectSystem=strict and keeps
+# it across restarts even though the service has a DynamicUser.
+StateDirectory=chat-files
+Restart=always
+PrivateMounts=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target identity-organizator.service

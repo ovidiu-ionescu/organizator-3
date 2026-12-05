@@ -83,6 +83,51 @@ const show = (text: string, offer?: { label: string; run: () => void }) => {
   bar.hidden = false;
 };
 
+/// The site hosts more than one app, and a service worker's scope is only its own. Accepting
+/// this prompt updates the memo; chat has its own worker under /chat/ and would otherwise keep
+/// the shell it cached when it was last opened until somebody opened chat. Asking every other
+/// registration whether it has a new worker makes the one prompt update them all — including an
+/// installed chat app that is not open. A waiting worker is woken as well, for any other worker
+/// that uses the same SKIP_WAITING convention.
+///
+/// The memo's own registration is left alone: updateSW() below is the single SKIP_WAITING
+/// message it may receive, and the comment at that call says why a second one is harmful. The
+/// check is shared between the offer and the acceptance so the second does not start another
+/// copy while the first is still running.
+let other_apps_check: Promise<void> | null = null;
+
+const update_the_other_apps = (): Promise<void> => {
+  other_apps_check ??= (async () => {
+    const container = navigator.serviceWorker;
+    if (!container) return;
+    try {
+      const [own, registrations] = await Promise.all([
+        container.getRegistration(),
+        container.getRegistrations(),
+      ]);
+      const own_scope = own?.scope ?? `${window.location.origin}/`;
+      await Promise.all(
+        registrations
+          .filter(registration => registration.scope !== own_scope)
+          .map(async registration => {
+            try {
+              await registration.update();
+            } catch {
+              // Offline, or the other app's worker script cannot be reached. Its own page will
+              // try again when it is opened; the memo's update must not fail because of it.
+            }
+            registration.waiting?.postMessage({ type: "SKIP_WAITING" });
+          })
+      );
+    } catch (error) {
+      konsole.error("Could not check the other apps for a new version", error);
+    }
+  })().finally(() => {
+    other_apps_check = null;
+  });
+  return other_apps_check;
+};
+
 let accepting = false;
 
 /// Called by the reader, never by the worker: this is the whole of "nothing reloads under
@@ -102,6 +147,9 @@ const accept_update = () => {
   // Said at once: from here the page is waiting on the browser, and a click that changed nothing
   // on screen would leave the reader clicking again.
   show("Updating the app…");
+  // The offer has usually started this already; if the reader accepts before the browser has
+  // answered, the shared promise is the same run rather than a second one.
+  void update_the_other_apps();
   // What reloads the page is the page changing hands, not the calls below: they only ask the
   // waiting worker to take over (SKIP_WAITING). The plugin's own reload waits on a `controlling`
   // event it only believes is an update when the page had a controller at the moment it
@@ -195,11 +243,15 @@ finish_an_update();
 
 const updateSW = registerSW({
   immediate: true,
-  onNeedRefresh: () =>
+  onNeedRefresh: () => {
     show("A newer version of the app is ready.", {
       label: "Update now",
       run: accept_update,
-    }),
+    });
+    // The offer is the first notice of a deploy: let the other apps' workers fetch their new
+    // versions from the same moment, so a chat that is opened afterwards is already current.
+    void update_the_other_apps();
+  },
   onOfflineReady: () => show("The app can now be opened with the server unreachable."),
   onRegisteredSW: (_url, registration) => {
     // A rejection here is the ordinary case when the server is unreachable, and there is nothing

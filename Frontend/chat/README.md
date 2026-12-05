@@ -1,0 +1,155 @@
+# Organizator Chat
+
+Messages between the users who hold the `chat` role. The service is Rust/Axum (like the
+videocall signaling service) and the page is vanilla TypeScript with web components; markdown is
+rendered by the existing `organizator-wasm` module, the same one the memo editor uses.
+
+The page lives at `/chat/`, its API at `/chat/api/`, and its WebSocket at `/chat/ws`.
+
+## How access is decided
+
+PostgreSQL row-level security does it, not the service:
+
+- a message is readable by its sender and by the users in `message_recipients`;
+- only the sender may edit it or mark it deleted; a recipient may update only their own
+  `read_at`;
+- reactions and attachments are readable only while the message is readable and not deleted;
+- a user cannot add themselves as a recipient of somebody else's message: a trigger checks that
+  the message really belongs to the sender named in the recipient row;
+- notification preferences are readable only by their owner.
+
+The service connects as `organizator_prod`, the table owner, so every chat table is `FORCE ROW
+LEVEL SECURITY`. The rules live in `Backend/Server/SQL/Updates/011_chat.sql`; the test that holds
+them still is `Backend/Server/SQL/tests/verify_chat_rls.sql`.
+
+The `chat` role is created by that update. Assign it in the user administration screen; the user
+must sign in again before the token carries it.
+
+## Data
+
+| table | what it holds |
+|---|---|
+| `messages` | sender, markdown body, `reply_to_id` for threading, timestamps, soft-delete flag |
+| `message_recipients` | one row per recipient, with `read_at`; also carries `sender_id` so the policies do not recurse into `messages` |
+| `message_reactions` | `(message_id, user_id, emoji)`, unique per person and emoji |
+| `chat_multimedia` | original filename, mime type, size, extension; the file on disk is `<uuid v7>.<extension>` |
+| `chat_notification_prefs` | method (`none`/`web`/`email`), frequency (`instant`/`off`), email address |
+
+Attachments live under `file_storage.path` from the settings. The service writes them; nginx never
+serves that directory. `GET /chat/api/media/{uuid}` checks the cookie and lets RLS decide whether
+the row — and therefore the file — exists for the caller.
+
+## API
+
+All endpoints require the session cookie and the `chat` role. Errors are JSON
+`{"error": "..."}` (the shared database handler turns SQLSTATE refusals into 403/400/404).
+
+| method & path | body / query | answers |
+|---|---|---|
+| `GET /chat/api/messages` | `q`, `sender`, `recipient`, `with`, `from`, `to` (ISO), `beforeId` | `{messages:[...]}`, newest first, at most `history_limit` |
+| `POST /chat/api/messages` | `{body, recipients:[username], replyToId}` | `201` message |
+| `GET /chat/api/messages/{id}` | — | one message the caller may read; `404` otherwise. A reply quote uses it when the original is older than the loaded page |
+| `PUT /chat/api/messages/{id}` | `{body}` | sender only; the edited message |
+| `DELETE /chat/api/messages/{id}` | — | sender only; soft delete, body cleared |
+| `POST /chat/api/messages/read` | `{ids:[...]}` | `{updated:n}`; sets the reader's receipts |
+| `POST /chat/api/messages/{id}/reactions` | `{emoji}` | the message |
+| `DELETE /chat/api/messages/{id}/reactions/{emoji}` | — | the message |
+| `POST /chat/api/messages/{id}/attachments` | multipart field `file` | `201` the message; one file per request |
+| `GET /chat/api/media/{uuid}` | — | the file, inline for images, attachment otherwise |
+| `GET /chat/api/contacts` | — | `{contacts:[{id,name}]}` — users with the chat role, excluding the caller |
+| `GET/PUT /chat/api/preferences` | `{method, frequency, email}` | the saved preference |
+
+A recipient's copy of a message names only their own receipt, and only a replied-to message they
+may read; the sender's copy names every recipient and its read times. The real-time copies are
+built the same way, so a push never shows more than a direct read would.
+
+## WebSocket
+
+`/chat/ws` carries server-to-browser events only. Writes go through the REST API so a failure has
+a status the page can show. Frames:
+
+```json
+{"type":"ready","user":{"name":"alice"}}
+{"type":"message","message":{...}}
+{"type":"notification","message":{...}}
+{"type":"pong"}
+```
+
+A `message` event is sent to every participant after a create, edit, delete, reaction or read
+receipt. A `notification` accompanies a new message for its recipients. The client sends
+`{"type":"ping"}` when it wants to check the connection; the server also sends WebSocket pings
+every 25 seconds.
+
+## Notifications
+
+- **Browser** — while the page is open, a `notification` event is shown through the Notifications
+  API when the reader chose `web` and `instant` and the tab is hidden. The permission is requested
+  from the settings dialog, because browsers only grant it from a user gesture.
+- **Email** — when `[email] enabled` is true, an instant email is sent to each recipient whose
+  preference is `email`. The client in `chat-server/src/email.rs` speaks plain SMTP to a relay on
+  the same host (no TLS, no AUTH); do not point it at a remote server.
+- **Frequency** — `instant` or `off`. A daily digest is not implemented; the schema does not
+  pretend otherwise.
+- **Native push** (Android/iOS) is the document's optional part and is not implemented. The
+  WebSocket events are the extension point a future Web Push client would use.
+
+## Installable app and service worker
+
+`npm run build` emits `sw.js`, `registerSW.js`, `manifest.webmanifest` and the icons. The worker is
+registered at `/chat/sw.js`, so its scope is `/chat/`. The memo worker keeps its `/` scope and its
+`/chat` navigation denylist; the narrower chat worker takes the chat over once it is installed.
+
+- The install precaches the shell, its bundle, the wasm renderer and the icons, so a hard load
+  with the server unreachable is answered from `/chat/index.html`.
+- `/chat/api/` and `/chat/ws` are excluded from the navigation fallback, and API and media
+  responses are never cached: messages and attachments stay the server's.
+- `/images/` is cached stale-while-revalidate for the menu icons.
+- Updates are applied automatically (`registerType: autoUpdate`); a reload loses no chat state.
+- `public/notification.js` is imported by the worker. It focuses an open chat (or opens `/chat/`)
+  when a notification is chosen, and the page uses `registration.showNotification` where
+  `new Notification` is not allowed — Chrome on Android in particular.
+
+nginx must serve `/chat/manifest.webmanifest` as `application/manifest+json`; the snippet has the
+exact location for it. Without that the app still works, but some browsers will not offer to
+install it.
+
+## Running it
+
+1. Apply the schema update once:
+   ```bash
+   psql -h localhost -U postgres -d organizator_prod -f Backend/Server/SQL/Updates/011_chat.sql
+   ```
+2. Build and install. The debian package does all of this:
+   ```bash
+   cd Backend/Server && cargo build --release -p chat-server
+   cd Frontend/chat && npm ci && npm run build
+   ```
+   The binary goes to `/usr/bin/chat-server`, the settings to
+   `/etc/chat-server/settings.toml`, and `dist/` to `/var/www/organizator.ro/chat/`.
+3. The unit runs as `DynamicUser` and reads the database password from the `postgres_password`
+   credential, the same one the identity and memo services use:
+   ```ini
+   LoadCredentialEncrypted=postgres_password:/etc/credstore/postgres_password
+   ```
+   `StateDirectory=chat-files` creates `/var/lib/chat-files` for the attachments; the packaged
+   settings already point there.
+4. nginx needs the chat blocks from `Frontend/Nginx/snippets/organizator` (and the WebSocket
+   block from `organizator.snippet` on the front server). Without the WebSocket block the page
+   still loads and sends, but new messages do not arrive until a reload.
+5. Add the `chat` role to the users who should have it. Chat is in the memo, calendar and user
+   administration menus before Videocall; the chat page itself carries the same menu with the
+   other destinations. The memo and user administration builds have to be deployed for their
+   entries to appear.
+
+## Development
+
+```bash
+npm install
+npm run dev     # http://localhost:5173/chat/
+npm test
+npm run build
+```
+
+The Vite proxy sends `/organizator/login|logout|me` to the identity service on `:8080`,
+`/chat/api/` to the chat service on `:8084`, and `/chat/ws` to the same service. The wasm package
+is copied from `../organizator-wasm/pkg` by the `predev`/`prebuild` scripts.

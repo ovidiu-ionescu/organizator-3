@@ -258,6 +258,11 @@ export class CalendarPage extends HTMLElement {
         run: (_progress, close) => (close(), window.location.assign("/memo/")),
       },
       {
+        label: "Chat",
+        icon: "/images/ic_chat_48px.svg",
+        run: (_progress, close) => (close(), window.location.assign("/chat/")),
+      },
+      {
         label: "Videocall",
         icon: "/images/ic_videocam_48px.svg",
         run: (_progress, close) => (close(), window.location.assign("/videocall/")),
