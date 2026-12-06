@@ -7,9 +7,12 @@ import {
   fetch_message,
   fetch_messages,
   fetch_preferences,
+  fetch_push_key,
+  forget_push_subscription,
   mark_read,
   remove_reaction,
   save_preferences,
+  save_push_subscription,
   send_message,
   set_favourite,
   upload_attachment,
@@ -84,6 +87,8 @@ class ChatApplication {
   private contacts: Contact[] = [];
   private contacts_mode: ContactMode = "all";
   private preferences: Preferences = DEFAULT_PREFERENCES;
+  /** True once this browser has a push subscription; the page then leaves notifications to it. */
+  private push_active = false;
   private filters: Filters = empty_filters();
   /** The recipients of the last sent message, offered as a default for five minutes. */
   private last_destination: string[] = [];
@@ -213,6 +218,7 @@ class ChatApplication {
       this.compose.favouritesOnly = this.contacts_mode === "favourites";
       this.fill_selects();
       this.apply_default_recipients();
+      void this.enable_push();
     } catch (error) {
       this.handle_start_error(error);
       return;
@@ -313,6 +319,12 @@ class ChatApplication {
     this.settings.addEventListener("save-preferences", (event) => {
       const request = (event as CustomEvent<PreferencesRequest>).detail;
       void this.save_preferences(request);
+    });
+
+    // Granting the permission and saving the preference are two gestures; the first one may
+    // happen before the second, so the subscription is attempted as soon as it is granted.
+    this.settings.addEventListener("notification-permission-granted", () => {
+      void this.enable_push();
     });
 
     this.load_more.addEventListener("click", () => {
@@ -488,10 +500,58 @@ class ChatApplication {
       this.settings.preferences = saved;
       this.settings.close();
       this.show_status("Notification preferences saved.", false);
+      if (saved.method === "web" && saved.frequency === "instant") {
+        void this.enable_push();
+      }
     } catch (error) {
       const message =
         error instanceof ApiError ? error.message : "Could not save the preferences.";
       this.settings.show_status(message, true);
+    }
+  }
+
+  /**
+   * Register this browser for Web Push. The page's own notification can only fire while the page
+   * is alive; on Android the PWA is suspended or closed and only a push reaches it. Once this
+   * succeeds the page stops showing its own copy, so the two deliveries cannot double up.
+   */
+  private async enable_push(): Promise<void> {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+    if (Notification.permission !== "granted") return;
+    if (this.preferences.method !== "web" || this.preferences.frequency !== "instant") {
+      return;
+    }
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      const public_key = await fetch_push_key();
+      let subscription = await registration.pushManager.getSubscription();
+      if (subscription !== null && !application_key_matches(subscription, public_key)) {
+        // The deployment's VAPID key changed. A subscription signed by the old key is dead;
+        // drop it here and let the next line make one for the current key.
+        const old_endpoint = subscription.endpoint;
+        await subscription.unsubscribe();
+        void forget_push_subscription(old_endpoint).catch(() => {});
+        subscription = null;
+      }
+      if (subscription === null) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: url_base64_to_bytes(public_key),
+        });
+      }
+      const json = subscription.toJSON();
+      const p256dh = json.keys?.p256dh;
+      const auth = json.keys?.auth;
+      if (json.endpoint === undefined || p256dh === undefined || auth === undefined) {
+        return;
+      }
+      await save_push_subscription({
+        endpoint: json.endpoint,
+        keys: { p256dh, auth },
+      });
+      this.push_active = true;
+    } catch (error) {
+      log_warn("could not enable Web Push notifications", error);
     }
   }
 
@@ -593,6 +653,7 @@ class ChatApplication {
   }
 
   private show_notification(message: ChatMessage): void {
+    if (this.push_active) return;
     if (this.preferences.frequency === "off") return;
     if (this.preferences.method !== "web") return;
     if (!("Notification" in window) || Notification.permission !== "granted") return;
@@ -808,6 +869,33 @@ function labelled(text: string, control: HTMLElement): HTMLElement {
   const label = el("label", "filter");
   label.append(el("span", "filter-label", text), control);
   return label;
+}
+
+/** The base64url VAPID key in the byte shape `pushManager.subscribe` expects. */
+function url_base64_to_bytes(value: string): Uint8Array<ArrayBuffer> {
+  const padding = "=".repeat((4 - (value.length % 4)) % 4);
+  const normalised = (value + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(normalised);
+  const bytes = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let index = 0; index < raw.length; index += 1) {
+    bytes[index] = raw.charCodeAt(index);
+  }
+  return bytes;
+}
+
+/** Whether an existing subscription was made for the key this deployment signs with. */
+function application_key_matches(
+  subscription: PushSubscription,
+  public_key: string,
+): boolean {
+  const current = subscription.options.applicationServerKey;
+  if (current === null) return false;
+  const expected = url_base64_to_bytes(public_key);
+  const actual = new Uint8Array(current);
+  return (
+    actual.length === expected.length &&
+    actual.every((byte, index) => byte === expected[index])
+  );
 }
 
 function show_boot_error(root: HTMLElement, message: string): void {

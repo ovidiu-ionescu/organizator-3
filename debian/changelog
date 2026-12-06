@@ -1,3 +1,9 @@
+organizator (0.1.67) UNRELEASED; urgency=medium
+
+  * web notifications for chat messages
+  * default systemd storage for chat attachments
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Sat, 05 Dec 2026 21:32:06 +0100
 organizator (0.1.66) UNRELEASED; urgency=medium
 
   * fixes for chat destination selection

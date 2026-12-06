@@ -29,9 +29,10 @@ session_expiry = 3600
 session_expiry_grace_period = 1200
 
 [file_storage]
-# Attachments are named <uuid v7>.<original extension> in this directory. The packaged service
-# gets /var/lib/chat-files from systemd's StateDirectory; a checkout uses a temporary one.
-path = "/var/lib/chat-files"
+# Attachments are named <uuid v7>.<original extension> in this directory. Under systemd the
+# service replaces this with $STATE_DIRECTORY (the unit's StateDirectory=chat-files); a manual
+# run keeps this temporary path.
+path = "/tmp/chat-files"
 
 [chat]
 max_message_chars = 10000
@@ -46,3 +47,8 @@ enabled = true
 smtp_host = "10.0.0.3"
 smtp_port = 2525
 from_address = "chat@organizator.ro"
+
+[push]
+# The `sub` claim sent to the push service: a contact it can use if this deployment misbehaves.
+# The VAPID key pair itself is generated on first start and kept in chat_push_config.
+subject = "mailto:chat@organizator.ro"

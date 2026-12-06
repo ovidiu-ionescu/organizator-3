@@ -25,6 +25,9 @@ struct Connection {
     id: Uuid,
     tx: UnboundedSender<Value>,
     last_seen: Instant,
+    /// Whether the page on this socket says it is on screen. A visible page already shows the
+    /// message, so no push notification is sent for it.
+    visible: bool,
 }
 
 #[derive(Default)]
@@ -43,8 +46,20 @@ impl Hub {
                 id,
                 tx,
                 last_seen: Instant::now(),
+                visible: false,
             });
         id
+    }
+
+    /// Record whether the page on this socket is on screen. It sends this when it connects and
+    /// whenever the browser tells it the visibility changed.
+    pub fn set_visible(&self, username: &str, id: Uuid, visible: bool) {
+        let mut connections = self.connections.lock().expect("hub lock poisoned");
+        if let Some(list) = connections.get_mut(username) {
+            if let Some(connection) = list.iter_mut().find(|connection| connection.id == id) {
+                connection.visible = visible;
+            }
+        }
     }
 
     /// Record that the client on this socket is still there. Called for every inbound frame;
@@ -100,6 +115,20 @@ impl Hub {
         // frame from the client has to be able to make it live again.
         list.iter().any(|connection| {
             !connection.tx.is_closed() && connection.last_seen.elapsed() < max_idle
+        })
+    }
+
+    /// Whether the reader is looking at the chat right now. A push notification is skipped for
+    /// a visible page: the message is already in front of them. A stale socket does not count.
+    pub fn is_visible(&self, username: &str) -> bool {
+        let connections = self.connections.lock().expect("hub lock poisoned");
+        let Some(list) = connections.get(username) else {
+            return false;
+        };
+        list.iter().any(|connection| {
+            !connection.tx.is_closed()
+                && connection.last_seen.elapsed() < PRESENCE_TIMEOUT
+                && connection.visible
         })
     }
 
@@ -161,6 +190,21 @@ mod tests {
 
         drop(receiver);
         assert!(!hub.is_online("alice"));
+    }
+
+    #[test]
+    fn a_visible_socket_is_the_reader_looking_at_the_page() {
+        let hub = Hub::default();
+        let (tx, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let id = hub.add("alice", tx);
+        assert!(!hub.is_visible("alice"));
+
+        hub.set_visible("alice", id, true);
+        assert!(hub.is_visible("alice"));
+        assert!(hub.is_online("alice"));
+
+        hub.set_visible("alice", id, false);
+        assert!(!hub.is_visible("alice"));
     }
 
     #[test]

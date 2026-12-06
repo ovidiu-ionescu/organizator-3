@@ -17,15 +17,16 @@ use axum::{
 use lib_axum_organizator::postgres::DbConn;
 use lib_axum_organizator::security::jot::User;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::email;
 use crate::error::ChatError;
+use crate::push;
 use crate::require_chat;
 use crate::settings::ChatSettings;
-use crate::store::{self, AttachmentInput, ChatMessage, EmailTarget, MessageFilters};
+use crate::store::{self, AttachmentInput, ChatMessage, EmailTarget, MessageFilters, PushTarget};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,6 +96,7 @@ pub async fn create_message(
     broadcast_message(&state, &created.message, &created.participants);
     notify_recipients(&state, &created.message, &created.participants);
     send_emails(&state, &created.emails);
+    send_push_notifications(&state, &created.message, &created.push);
 
     Ok((
         StatusCode::CREATED,
@@ -336,6 +338,78 @@ pub async fn contacts(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct PushSubscriptionForm {
+    endpoint: String,
+    keys: PushKeysForm,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PushKeysForm {
+    p256dh: String,
+    auth: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PushUnsubscribeForm {
+    endpoint: String,
+}
+
+/// The key a browser needs before it can create a subscription.
+pub async fn push_key(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(user): axum::Extension<User>,
+) -> Result<Json<Value>, ChatError> {
+    require_chat(&user)?;
+    let keys = state
+        .push_keys
+        .as_ref()
+        .ok_or_else(|| ChatError::Internal("push notifications are not configured".to_string()))?;
+    Ok(Json(json!({ "publicKey": keys.public_key })))
+}
+
+/// Remember the browser's subscription. Refreshing the keys of an endpoint already owned by
+/// this reader is allowed; an endpoint owned by somebody else is left alone.
+pub async fn push_subscribe(
+    State(_state): State<Arc<AppState>>,
+    axum::Extension(user): axum::Extension<User>,
+    DbConn(client): DbConn,
+    Json(form): Json<PushSubscriptionForm>,
+) -> Result<StatusCode, ChatError> {
+    require_chat(&user)?;
+    if !form.endpoint.starts_with("https://") || form.endpoint.len() > 2048 {
+        return Err(ChatError::bad_request("the push endpoint is not usable"));
+    }
+    if form.keys.p256dh.is_empty()
+        || form.keys.p256dh.len() > 256
+        || form.keys.auth.is_empty()
+        || form.keys.auth.len() > 128
+    {
+        return Err(ChatError::bad_request("the push keys are not usable"));
+    }
+    store::save_push_subscription(
+        &client,
+        user.id(),
+        &form.endpoint,
+        &form.keys.p256dh,
+        &form.keys.auth,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Forget the reader's own subscription after its browser unsubscribed.
+pub async fn push_unsubscribe(
+    State(_state): State<Arc<AppState>>,
+    axum::Extension(user): axum::Extension<User>,
+    DbConn(client): DbConn,
+    Json(form): Json<PushUnsubscribeForm>,
+) -> Result<StatusCode, ChatError> {
+    require_chat(&user)?;
+    store::remove_push_subscription(&client, user.id(), &form.endpoint).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
 pub struct FavouriteForm {
     favourite: bool,
 }
@@ -498,6 +572,69 @@ fn send_emails(state: &AppState, targets: &[EmailTarget]) {
             match email::send(&settings, &target.email, subject, body).await {
                 Ok(()) => tracing::info!("Emailed {} a new-message notice", target.username),
                 Err(error) => tracing::warn!("Could not email {}: {error}", target.username),
+            }
+        }
+    });
+}
+
+fn send_push_notifications(state: &AppState, message: &ChatMessage, targets: &[PushTarget]) {
+    let Some(keys) = state.push_keys.clone() else {
+        return;
+    };
+    // A page that says it is visible is already showing the message; a push would only repeat
+    // it on the phone's lock screen. A hidden or closed page gets the notification.
+    let targets: Vec<PushTarget> = targets
+        .iter()
+        .filter(|target| !state.hub.is_visible(&target.username))
+        .cloned()
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+
+    let body = if message.body.trim().is_empty() {
+        "Sent you an attachment.".to_string()
+    } else {
+        message
+            .body
+            .replace(|character: char| character.is_whitespace(), " ")
+            .chars()
+            .take(140)
+            .collect()
+    };
+    let payload = json!({
+        "title": message.sender.name,
+        "body": body,
+        "tag": format!("chat-{}", message.id),
+        "url": "/chat/",
+    })
+    .to_string();
+    let pool = state.pool.clone();
+    tokio::spawn(async move {
+        let client = reqwest::Client::new();
+        for target in targets {
+            match push::send(&client, &keys, &target, &payload).await {
+                Ok(()) => tracing::info!("Pushed a new-message notice to {}", target.username),
+                Err(push::PushError::Expired) => {
+                    match pool.get().await {
+                        Ok(connection) => {
+                            if let Err(error) =
+                                store::forget_push_subscription(&connection, &target.endpoint)
+                                    .await
+                            {
+                                tracing::warn!(
+                                    "Could not forget an expired push subscription: {error:?}"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!("Could not remove an expired subscription: {error}")
+                        }
+                    }
+                }
+                Err(push::PushError::Other(error)) => {
+                    tracing::warn!("Could not push to {}: {error}", target.username);
+                }
             }
         }
     });
@@ -670,7 +807,7 @@ mod tests {
     #[tokio::test]
     async fn an_online_recipient_is_not_emailed_and_an_offline_one_is() {
         use crate::hub::Hub;
-        use crate::settings::{EmailSettings, Settings};
+        use crate::settings::{EmailSettings, PushSettings, Settings};
         use lib_axum_organizator::security::jot::Jot;
         use lib_axum_organizator::security::security_settings::SecurityConfig;
         use lib_axum_organizator::settings::{FileStorage, PostgresConfig};
@@ -752,6 +889,7 @@ mod tests {
                 smtp_port: port,
                 from_address: "chat@example.test".to_string(),
             },
+            push: PushSettings::default(),
         };
         let pool = deadpool_postgres::Config {
             host: Some("127.0.0.1".to_string()),
@@ -768,7 +906,7 @@ mod tests {
         .unwrap();
         let jot = Jot::new(&settings.security).await.unwrap();
 
-        let mut hub = Hub::default();
+        let hub = Hub::default();
         let (online_tx, _online_rx) = tokio::sync::mpsc::unbounded_channel();
         hub.add("online", online_tx);
 
@@ -777,6 +915,7 @@ mod tests {
             pool,
             jot,
             hub,
+            push_keys: None,
         });
         let targets = vec![
             EmailTarget {

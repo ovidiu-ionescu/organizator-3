@@ -105,6 +105,15 @@ pub struct EmailTarget {
     pub frequency: String,
 }
 
+/// One browser subscription that a notification should be pushed to.
+#[derive(Clone, Debug)]
+pub struct PushTarget {
+    pub username: String,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationPreferences {
@@ -130,12 +139,13 @@ pub struct UpdatedMessage {
     pub participants: Vec<String>,
 }
 
-/// A new message, its participants, and the recipients that asked for an email copy.
+/// A new message, its participants, and the recipients that asked for an email or push copy.
 #[derive(Clone, Debug)]
 pub struct CreatedMessage {
     pub message: ChatMessage,
     pub participants: Vec<String>,
     pub emails: Vec<EmailTarget>,
+    pub push: Vec<PushTarget>,
 }
 
 #[derive(Default, Debug)]
@@ -240,6 +250,21 @@ async fn fetch_email_targets(client: &Client, id: i32) -> Result<Vec<EmailTarget
             username: row.get(0),
             email: row.get(1),
             frequency: row.get(2),
+        })
+        .collect())
+}
+
+async fn fetch_push_targets(client: &Client, id: i32) -> Result<Vec<PushTarget>, ChatError> {
+    let rows = client
+        .query(include_str!("sql/push_targets.sql"), &[&id])
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| PushTarget {
+            username: row.get(0),
+            endpoint: row.get(1),
+            p256dh: row.get(2),
+            auth: row.get(3),
         })
         .collect())
 }
@@ -390,6 +415,66 @@ pub async fn set_favourite(
     .await
 }
 
+/// Store or refresh the browser subscription for this reader. An endpoint already owned by
+/// another reader is left alone: a subscription is a capability belonging to the browser that
+/// created it.
+pub async fn save_push_subscription(
+    client: &Client,
+    requester: &str,
+    endpoint: &str,
+    p256dh: &str,
+    auth: &str,
+) -> Result<(), ChatError> {
+    let endpoint = endpoint.to_string();
+    let p256dh = p256dh.to_string();
+    let auth = auth.to_string();
+    in_session(client, requester, move |requester_id| async move {
+        client
+            .execute(
+                "INSERT INTO chat_push_subscriptions (user_id, endpoint, p256dh, auth)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (endpoint) DO UPDATE
+                    SET p256dh = EXCLUDED.p256dh,
+                        auth = EXCLUDED.auth
+                  WHERE chat_push_subscriptions.user_id = $1",
+                &[&requester_id, &endpoint, &p256dh, &auth],
+            )
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Remove the reader's own subscription, when its browser has unsubscribed or revoked it. The
+/// table's policy scopes this to the caller's rows.
+pub async fn remove_push_subscription(
+    client: &Client,
+    requester: &str,
+    endpoint: &str,
+) -> Result<(), ChatError> {
+    let endpoint = endpoint.to_string();
+    in_session(client, requester, move |_| async move {
+        client
+            .execute(
+                "DELETE FROM chat_push_subscriptions WHERE endpoint = $1",
+                &[&endpoint],
+            )
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Forget an endpoint the push service says is gone. This runs after the sender's transaction,
+/// so it uses the definer function rather than the table policy: the row belongs to the
+/// recipient, not to the sender who learned it expired.
+pub async fn forget_push_subscription(client: &Client, endpoint: &str) -> Result<(), ChatError> {
+    client
+        .query_one("SELECT chat_push_forget($1)", &[&endpoint])
+        .await?;
+    Ok(())
+}
+
 pub async fn create(
     client: &Client,
     requester: &str,
@@ -418,7 +503,8 @@ pub async fn create(
     recipient_ids.sort_unstable();
     recipient_ids.dedup();
 
-    let (text, participants, emails) = in_session(client, requester, move |requester_id| async move {
+    let (text, participants, emails, push) =
+        in_session(client, requester, move |requester_id| async move {
         if let Some(parent) = reply_to_id {
             let visible = client
                 .query_opt("SELECT 1 FROM messages WHERE id = $1", &[&parent])
@@ -451,7 +537,8 @@ pub async fn create(
         let text = fetch_message_text(client, id).await?;
         let participants = fetch_participants(client, id).await?;
         let emails = fetch_email_targets(client, id).await?;
-        Ok((text, participants, emails))
+        let push = fetch_push_targets(client, id).await?;
+        Ok((text, participants, emails, push))
     })
     .await?;
 
@@ -459,6 +546,7 @@ pub async fn create(
         message: serde_json::from_str(&text)?,
         participants,
         emails,
+        push,
     })
 }
 

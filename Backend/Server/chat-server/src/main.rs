@@ -29,12 +29,14 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
 
 mod api;
 mod db;
 mod email;
 mod error;
 mod hub;
+mod push;
 mod settings;
 mod store;
 
@@ -56,6 +58,9 @@ pub struct AppState {
     pub pool: deadpool_postgres::Pool,
     pub jot: Jot,
     pub hub: Hub,
+    /// The VAPID key pair, when the push tables exist. `None` means Web Push is unavailable and
+    /// the page's own notifications remain the only browser delivery.
+    pub push_keys: Option<push::VapidKeys>,
 }
 
 impl HasPool for AppState {
@@ -99,11 +104,22 @@ async fn main() {
 
     let pool = make_database_pool(settings.postgres.clone()).await;
     let jot = load_jot(&settings).await;
+    let push_keys = match push::load_or_create_keys(&pool, &settings.push.subject).await {
+        Ok(keys) => {
+            info!("Web Push is ready; the public key is {}", keys.public_key);
+            Some(keys)
+        }
+        Err(error) => {
+            warn!("Web Push is disabled: {error}");
+            None
+        }
+    };
     let state = Arc::new(AppState {
         settings,
         pool,
         jot,
         hub: Hub::default(),
+        push_keys,
     });
 
     let protected = Router::new()
@@ -127,6 +143,11 @@ async fn main() {
         .route("/media/{id}", get(api::get_media))
         .route("/contacts", get(api::contacts))
         .route("/contacts/{name}/favourite", put(api::set_favourite))
+        .route("/push/key", get(api::push_key))
+        .route(
+            "/push/subscription",
+            put(api::push_subscribe).delete(api::push_unsubscribe),
+        )
         .route(
             "/preferences",
             get(api::get_preferences).put(api::put_preferences),
@@ -281,7 +302,16 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, user_name: Strin
                     // client is still there. Email suppression depends on this staying fresh.
                     state.hub.touch(&user_name, connection_id);
                     match message {
-                        Message::Text(text) => handle_client_text(&text, &mut sender).await,
+                        Message::Text(text) => {
+                            handle_client_text(
+                                &text,
+                                &mut sender,
+                                &state.hub,
+                                &user_name,
+                                connection_id,
+                            )
+                            .await
+                        }
                         Message::Ping(payload) => {
                             if sender.send(Message::Pong(payload)).await.is_err() {
                                 break;
@@ -317,18 +347,32 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, user_name: Strin
     debug!("Chat WebSocket closed for {user_name}");
 }
 
-/// The client socket is only for keep-alive today: writes go through the REST API, which can
-/// answer with a status the page can show. `ping` is answered here so a broken connection is
-/// noticed before the browser's own timeout.
+/// The client socket carries no writes: messages go through the REST API, which can answer with
+/// a status the page can show. Two frames are read here: `ping`, answered so a broken connection
+/// is noticed before the browser's own timeout, and `presence`, which says whether the page is
+/// on screen and therefore whether a push notification is needed.
 async fn handle_client_text(
     text: &Utf8Bytes,
     sender: &mut SplitSink<WebSocket, Message>,
+    hub: &Hub,
+    user_name: &str,
+    connection_id: Uuid,
 ) {
     let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
         return;
     };
-    if value.get("type").and_then(Value::as_str) == Some("ping") {
-        let _ = send_event(sender, &json!({ "type": "pong" })).await;
+    match value.get("type").and_then(Value::as_str) {
+        Some("ping") => {
+            let _ = send_event(sender, &json!({ "type": "pong" })).await;
+        }
+        Some("presence") => {
+            let visible = value
+                .get("visible")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            hub.set_visible(user_name, connection_id, visible);
+        }
+        _ => {}
     }
 }
 

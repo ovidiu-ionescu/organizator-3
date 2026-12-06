@@ -22,6 +22,7 @@ export class ChatSocket {
   private retry: number | null = null;
   private ping: number | null = null;
   private closed_on_purpose = false;
+  private presence_listener: (() => void) | null = null;
 
   constructor(
     private readonly url: string,
@@ -31,6 +32,10 @@ export class ChatSocket {
   connect(): void {
     if (this.socket !== null) return;
     this.closed_on_purpose = false;
+    if (this.presence_listener === null) {
+      this.presence_listener = () => this.send_presence();
+      document.addEventListener("visibilitychange", this.presence_listener);
+    }
     log_debug("opening chat socket", { url: this.url });
 
     let socket: WebSocket;
@@ -46,6 +51,9 @@ export class ChatSocket {
     socket.onopen = () => {
       log_info("chat socket open");
       this.handlers.on_state(true);
+      // The server uses this to decide whether a push notification is needed: a page on screen
+      // is already showing the message.
+      this.send_presence();
       this.ping = window.setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ type: "ping" }));
@@ -87,8 +95,23 @@ export class ChatSocket {
   close(): void {
     this.closed_on_purpose = true;
     this.stop_timers();
+    if (this.presence_listener !== null) {
+      document.removeEventListener("visibilitychange", this.presence_listener);
+      this.presence_listener = null;
+    }
     this.socket?.close(1000, "Leaving the chat");
     this.socket = null;
+  }
+
+  private send_presence(): void {
+    if (this.socket !== null && this.socket.readyState === WebSocket.OPEN) {
+      this.socket.send(
+        JSON.stringify({
+          type: "presence",
+          visible: document.visibilityState === "visible",
+        }),
+      );
+    }
   }
 
   private schedule_reconnect(): void {

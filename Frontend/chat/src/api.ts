@@ -76,6 +76,37 @@ export async function set_favourite(name: string, favourite: boolean): Promise<v
   });
 }
 
+export interface PushSubscriptionPayload {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+/** The VAPID key this deployment signs pushes with. */
+export async function fetch_push_key(): Promise<string> {
+  const body = await json<{ publicKey: string }>("/chat/api/push/key");
+  return body.publicKey;
+}
+
+/** Register this browser so the service can push a notification while the page is closed. */
+export async function save_push_subscription(
+  subscription: PushSubscriptionPayload,
+): Promise<void> {
+  await request("/chat/api/push/subscription", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(subscription),
+  });
+}
+
+/** Forget an endpoint this browser has dropped. */
+export async function forget_push_subscription(endpoint: string): Promise<void> {
+  await request("/chat/api/push/subscription", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ endpoint }),
+  });
+}
+
 export async function fetch_messages(
   filters: Filters,
   before_id?: number,

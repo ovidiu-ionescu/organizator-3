@@ -16,7 +16,7 @@ PostgreSQL row-level security does it, not the service:
 - reactions and attachments are readable only while the message is readable and not deleted;
 - a user cannot add themselves as a recipient of somebody else's message: a trigger checks that
   the message really belongs to the sender named in the recipient row;
-- notification preferences and favourites are readable only by their owner.
+- notification preferences, favourites and push subscriptions are readable only by their owner.
 
 The service connects as `organizator_prod`, the table owner, so every chat table is `FORCE ROW
 LEVEL SECURITY`. The rules live in `Backend/Server/SQL/Updates/011_chat.sql` and
@@ -36,8 +36,11 @@ must sign in again before the token carries it.
 | `chat_multimedia` | original filename, mime type, size, extension; the file on disk is `<uuid v7>.<extension>` |
 | `chat_notification_prefs` | method (`none`/`web`/`email`), frequency (`instant`/`off`), email address |
 | `chat_favourites` | `(user_id, favourite_id)`: the contacts one reader keeps in the shorter list; private to that reader |
+| `chat_push_subscriptions` | one endpoint and its `p256dh`/`auth` keys per browser the reader subscribed; private to that reader |
+| `chat_push_config` | the VAPID private key, generated on the first start and kept so subscriptions survive restarts |
 
-Attachments live under `file_storage.path` from the settings. The service writes them; nginx never
+Attachments live under `file_storage.path` from the settings, or under `$STATE_DIRECTORY` when
+systemd provides it (the unit's `StateDirectory=chat-files`). The service writes them; nginx never
 serves that directory. `GET /chat/api/media/{uuid}` checks the cookie and lets RLS decide whether
 the row — and therefore the file — exists for the caller.
 
@@ -60,6 +63,9 @@ All endpoints require the session cookie and the `chat` role. Errors are JSON
 | `GET /chat/api/media/{uuid}` | — | the file, inline for images, attachment otherwise |
 | `GET /chat/api/contacts` | — | `{contacts:[{id,name,favourite}]}` — users with the chat role, excluding the caller |
 | `PUT /chat/api/contacts/{name}/favourite` | `{favourite: true\|false}` | `204`; idempotent. The target must be a chat contact |
+| `GET /chat/api/push/key` | — | `{publicKey}` — the VAPID key a browser subscribes with |
+| `PUT /chat/api/push/subscription` | `{endpoint, keys:{p256dh, auth}}` | `204`; the browser's subscription |
+| `DELETE /chat/api/push/subscription` | `{endpoint}` | `204`; removes the reader's own subscription |
 | `GET/PUT /chat/api/preferences` | `{method, frequency, email}` | the saved preference |
 
 A recipient's copy of a message names only their own receipt, and only a replied-to message they
@@ -87,22 +93,35 @@ a status the page can show. Frames:
 ```
 
 A `message` event is sent to every participant after a create, edit, delete, reaction or read
-receipt. A `notification` accompanies a new message for its recipients. The client sends
-`{"type":"ping"}` when it wants to check the connection; the server also sends WebSocket pings
-every 25 seconds.
+receipt. A `notification` accompanies a new message for its recipients; the page shows it only
+when it has no push subscription of its own. The client sends `{"type":"ping"}` when it wants to
+check the connection and `{"type":"presence","visible":true|false}` on connect and whenever the
+page becomes visible or hidden; the server also sends WebSocket pings every 25 seconds. Presence
+is what lets the service skip a push while the reader is looking at the message.
 
 ## Notifications
 
-- **Browser** — while the page is open, a `notification` event is shown through the Notifications
-  API when the reader chose `web` and `instant` and the tab is hidden. The permission is requested
-  from the settings dialog, because browsers only grant it from a user gesture.
+- **Web Push** — with the `web` method and `instant` frequency, the page subscribes the browser
+  with the service's VAPID key and registers the subscription. On a new message the service
+  pushes to every subscription of the recipients, except a reader whose chat page says it is
+  visible (they are already looking at the message). The service worker's `push` handler shows
+  the notification, so it arrives while the PWA is backgrounded or closed, which is the normal
+  case on Android. The push payload is encrypted end to end to the browser by Web Push; the push
+  service (FCM on Android) carries ciphertext. The sender and text still appear on the lock
+  screen, as they do for the page's own notification.
+- **Page fallback** — without a push subscription (no permission, an unsupported browser, or the
+  new tables not applied), the page shows the `notification` WebSocket event itself while it is
+  alive and the tab is hidden. A subscription being active turns the page's copy off, so the two
+  deliveries cannot double up.
+- **Permission** — requested from the settings dialog, because browsers only grant it from a
+  user gesture. Android Chrome answers "denied" without a prompt after a refusal; the dialog
+  says so, and only the browser's site settings can undo it.
 - **Email** — when `[email] enabled` is true, an instant email is sent to each recipient whose
-  preference is `email`. The client in `chat-server/src/email.rs` speaks plain SMTP to a relay on
-  the same host (no TLS, no AUTH); do not point it at a remote server.
+  preference is `email`. The email carries no sender or message text. The client in
+  `chat-server/src/email.rs` speaks plain SMTP to a relay on the same host (no TLS, no AUTH); do
+  not point it at a remote server.
 - **Frequency** — `instant` or `off`. A daily digest is not implemented; the schema does not
   pretend otherwise.
-- **Native push** (Android/iOS) is the document's optional part and is not implemented. The
-  WebSocket events are the extension point a future Web Push client would use.
 
 ## Installable app and service worker
 
@@ -116,9 +135,10 @@ registered at `/chat/sw.js`, so its scope is `/chat/`. The memo worker keeps its
   responses are never cached: messages and attachments stay the server's.
 - `/images/` is cached stale-while-revalidate for the menu icons.
 - Updates are applied automatically (`registerType: autoUpdate`); a reload loses no chat state.
-- `public/notification.js` is imported by the worker. It focuses an open chat (or opens `/chat/`)
-  when a notification is chosen, and the page uses `registration.showNotification` where
-  `new Notification` is not allowed — Chrome on Android in particular.
+- `public/notification.js` is imported by the worker. It holds the `push` handler that shows a
+  notification while the page is closed, and it focuses an open chat (or opens `/chat/`) when a
+  notification is chosen. The page uses `registration.showNotification` where `new Notification`
+  is not allowed — Chrome on Android in particular.
 
 nginx must serve `/chat/manifest.webmanifest` as `application/manifest+json`; the snippet has the
 exact location for it. Without that the app still works, but some browsers will not offer to
@@ -130,6 +150,7 @@ install it.
    ```bash
    psql -h localhost -U postgres -d organizator_prod -f Backend/Server/SQL/Updates/011_chat.sql
    psql -h localhost -U postgres -d organizator_prod -f Backend/Server/SQL/Updates/012_chat_favourites.sql
+   psql -h localhost -U postgres -d organizator_prod -f Backend/Server/SQL/Updates/013_chat_push.sql
    ```
 2. Build and install. The debian package does all of this:
    ```bash
@@ -143,8 +164,10 @@ install it.
    ```ini
    LoadCredentialEncrypted=postgres_password:/etc/credstore/postgres_password
    ```
-   `StateDirectory=chat-files` creates `/var/lib/chat-files` for the attachments; the packaged
-   settings already point there.
+   `StateDirectory=chat-files` makes `/var/lib/chat-files` (or `/var/lib/private/chat-files`
+   under `DynamicUser`) the writable, persistent attachment directory. The service uses
+   `$STATE_DIRECTORY` when systemd sets it and falls back to `[file_storage] path` from the
+   settings for a manual run.
 4. nginx needs the chat blocks from `Frontend/Nginx/snippets/organizator` (and the WebSocket
    block from `organizator.snippet` on the front server). Without the WebSocket block the page
    still loads and sends, but new messages do not arrive until a reload.

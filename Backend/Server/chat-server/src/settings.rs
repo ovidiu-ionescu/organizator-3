@@ -27,6 +27,22 @@ pub struct Settings {
     pub allowed_origins: Vec<String>,
     pub chat: ChatSettings,
     pub email: EmailSettings,
+    pub push: PushSettings,
+}
+
+/// Web Push needs a `sub` claim the push service can contact if this deployment ever misbehaves.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct PushSettings {
+    pub subject: String,
+}
+
+impl Default for PushSettings {
+    fn default() -> Self {
+        Self {
+            subject: "mailto:chat@organizator.ro".to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -92,8 +108,15 @@ impl Default for Settings {
             allowed_origins: Vec::new(),
             chat: ChatSettings::default(),
             email: EmailSettings::default(),
+            push: PushSettings::default(),
         }
     }
+}
+
+/// The first entry of systemd's colon-separated `STATE_DIRECTORY` list.
+fn first_state_directory(value: Option<&str>) -> Option<&str> {
+    let value = value?;
+    value.split(':').find(|entry| !entry.is_empty())
 }
 
 impl Settings {
@@ -102,8 +125,15 @@ impl Settings {
     }
 
     /// `CONFIG_PATH`, then `./settings.toml`, then `/etc/chat-server/settings.toml`. The
-    /// deployed unit passes the same name the executable has.
+    /// deployed unit passes the same name the executable has. Under systemd the attachment
+    /// directory is then taken from `$STATE_DIRECTORY`; see `use_state_directory`.
     pub fn new() -> Self {
+        let mut settings = Self::load();
+        settings.use_state_directory();
+        settings
+    }
+
+    fn load() -> Self {
         let paths = [
             env::var("CONFIG_PATH").ok().map(PathBuf::from),
             Some(PathBuf::from("settings.toml")),
@@ -124,6 +154,25 @@ impl Settings {
         }
         warn!("No chat settings file found; using defaults");
         Self::default()
+    }
+
+    /// The packaged unit declares `StateDirectory=chat-files`; systemd then passes its path in
+    /// `STATE_DIRECTORY`. That directory is the one made writable under `ProtectSystem=strict`
+    /// and kept across restarts, so it wins over the path in the settings file. A manual run has
+    /// no `STATE_DIRECTORY` and keeps the configured path.
+    ///
+    /// The variable can name several directories separated by ':', in declaration order; the
+    /// unit declares one. An empty list is ignored.
+    fn use_state_directory(&mut self) {
+        let value = env::var("STATE_DIRECTORY").ok();
+        let Some(path) = first_state_directory(value.as_deref()) else {
+            return;
+        };
+        info!(
+            "Attachments are stored in the systemd state directory {path} (the settings path was {})",
+            self.file_storage.path
+        );
+        self.file_storage.path = path.to_string();
     }
 }
 
@@ -181,5 +230,19 @@ mod tests {
     #[test]
     fn email_is_off_by_default() {
         assert!(!EmailSettings::default().enabled);
+    }
+
+    #[test]
+    fn the_state_directory_uses_its_first_entry() {
+        assert_eq!(first_state_directory(None), None);
+        assert_eq!(first_state_directory(Some("")), None);
+        assert_eq!(
+            first_state_directory(Some(":/var/lib/a:/var/lib/b")),
+            Some("/var/lib/a")
+        );
+        assert_eq!(
+            first_state_directory(Some("/var/lib/private/chat-files")),
+            Some("/var/lib/private/chat-files")
+        );
     }
 }

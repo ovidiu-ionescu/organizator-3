@@ -159,12 +159,19 @@ export class SettingsPanel extends HTMLElement {
 
   private update_permission_state(): void {
     if (!("Notification" in window)) return;
-    this.permission.textContent =
-      Notification.permission === "granted"
-        ? "Browser notifications are allowed"
-        : "Allow browser notifications";
-    this.permission.disabled =
-      Notification.permission === "granted" || this.method.value !== "web";
+    if (Notification.permission === "granted") {
+      this.permission.textContent = "Browser notifications are allowed";
+      this.permission.disabled = true;
+      return;
+    }
+    if (Notification.permission === "denied") {
+      // requestPermission() answers "denied" without a prompt now; only site settings can undo it.
+      this.permission.textContent = "Notifications are blocked in the browser settings";
+      this.permission.disabled = true;
+      return;
+    }
+    this.permission.textContent = "Allow browser notifications";
+    this.permission.disabled = this.method.value !== "web";
   }
 
   private async ask_permission(): Promise<void> {
@@ -177,6 +184,14 @@ export class SettingsPanel extends HTMLElement {
       permission !== "granted",
     );
     this.update_permission_state();
+    if (permission === "granted") {
+      this.dispatchEvent(
+        new CustomEvent("notification-permission-granted", {
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    }
   }
 }
 
