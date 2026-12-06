@@ -32,6 +32,7 @@ import { empty_filters, filter_is_active, matches_filters } from "./filters";
 import type { Filters } from "./filters";
 import { log_error, log_info, log_warn } from "./log";
 import { load_markdown } from "./markdown";
+import { NOTIFICATION_BADGE, NOTIFICATION_ICON } from "./notification-assets";
 import { mark_own_read, reacted_with, unread_ids, upsert_message } from "./state";
 import type { ChatMessage, Contact, Preferences, ServerEvent } from "./types";
 import { ChatSocket, socket_url } from "./ws";
@@ -676,7 +677,11 @@ class ChatApplication {
         const options: NotificationOptions = {
           body,
           tag: `chat-${message.id}`,
-          icon: "/chat/pwa-icon-192.png",
+          // The coloured chat icon. Chrome on Android does not draw the badge without a large
+          // icon beside it.
+          icon: NOTIFICATION_ICON,
+          // Android draws this monochrome tulip in the status bar and tints it itself.
+          badge: NOTIFICATION_BADGE,
         };
         if (registration !== undefined) {
           await registration.showNotification(message.sender.name, options);

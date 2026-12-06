@@ -51,7 +51,10 @@ export default defineConfig({
       // Chat data is on the server; a reload after an update loses nothing, so the new worker
       // may take over without asking.
       registerType: "autoUpdate",
-      injectRegister: "auto",
+      // main.ts registers the worker itself, with updateViaCache: "none". The generated
+      // registerSW.js cannot pass that option, and imported scripts (notification.js) would
+      // otherwise be allowed to come from the HTTP cache and install an old push handler.
+      injectRegister: null,
       // A worker registered against the dev server would outlive the session and serve stale
       // assets from it.
       devOptions: { enabled: false },

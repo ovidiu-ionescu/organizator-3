@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict MShuhWF2LLmVWGuOrSg8us0rXnqArnsJd65N8rNBx9rSt8NZfGjdHgbNqzVIcjd
+\restrict ZiVcXsUjn5HdHF3vIUQWajcaZchVFajjliF2gJa7lOGbV2w4GkBQ11YMN9H5i1t
 
 -- Dumped from database version 18.3 (Debian 18.3-1.pgdg13+1)
 -- Dumped by pg_dump version 18.3 (Debian 18.3-1.pgdg13+1)
@@ -32,6 +32,143 @@ CREATE EXTENSION IF NOT EXISTS unaccent WITH SCHEMA public;
 
 COMMENT ON EXTENSION unaccent IS 'text search dictionary that removes accents';
 
+
+--
+-- Name: chat_email_targets(integer); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.chat_email_targets(p_message_id integer) RETURNS TABLE(user_id integer, username text, email text, frequency text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    SELECT prefs.user_id, users.username, prefs.email, prefs.frequency
+    FROM message_recipients
+    JOIN chat_notification_prefs prefs ON prefs.user_id = message_recipients.user_id
+    JOIN users ON users.id = message_recipients.user_id
+    WHERE message_recipients.message_id = p_message_id
+      AND prefs.method = 'email'
+      AND prefs.email IS NOT NULL
+      AND prefs.email <> ''
+      AND EXISTS (
+          SELECT 1 FROM messages
+          WHERE messages.id = p_message_id
+            AND messages.sender_id =
+                (current_setting('organizator.current_user'))::integer
+      )
+    ORDER BY users.username;
+$$;
+
+
+ALTER FUNCTION public.chat_email_targets(p_message_id integer) OWNER TO postgres;
+
+--
+-- Name: chat_participants(integer); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.chat_participants(p_message_id integer) RETURNS TABLE(username text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    WITH me AS (
+        SELECT (current_setting('organizator.current_user'))::integer AS id
+    ),
+    message AS (
+        SELECT sender_id FROM messages WHERE messages.id = p_message_id
+    )
+    SELECT users.username
+    FROM users, me, message
+    WHERE (message.sender_id = me.id
+           OR EXISTS (
+               SELECT 1 FROM message_recipients
+               WHERE message_recipients.message_id = p_message_id
+                 AND message_recipients.user_id = me.id
+           ))
+      AND (users.id = message.sender_id
+           OR users.id IN (
+               SELECT message_recipients.user_id
+               FROM message_recipients
+               WHERE message_recipients.message_id = p_message_id
+           ))
+    ORDER BY users.username;
+$$;
+
+
+ALTER FUNCTION public.chat_participants(p_message_id integer) OWNER TO postgres;
+
+--
+-- Name: chat_push_forget(text); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.chat_push_forget(p_endpoint text) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    DELETE FROM chat_push_subscriptions WHERE endpoint = p_endpoint;
+$$;
+
+
+ALTER FUNCTION public.chat_push_forget(p_endpoint text) OWNER TO postgres;
+
+--
+-- Name: chat_push_targets(integer); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.chat_push_targets(p_message_id integer) RETURNS TABLE(user_id integer, username text, endpoint text, p256dh text, auth text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    SELECT subscriptions.user_id, users.username,
+           subscriptions.endpoint, subscriptions.p256dh, subscriptions.auth
+    FROM message_recipients
+    JOIN chat_notification_prefs prefs ON prefs.user_id = message_recipients.user_id
+    JOIN chat_push_subscriptions subscriptions ON subscriptions.user_id = message_recipients.user_id
+    JOIN users ON users.id = message_recipients.user_id
+    WHERE message_recipients.message_id = p_message_id
+      AND prefs.method = 'web'
+      AND prefs.frequency = 'instant'
+      AND EXISTS (
+          SELECT 1 FROM messages
+          WHERE messages.id = p_message_id
+            AND messages.sender_id =
+                (current_setting('organizator.current_user'))::integer
+      )
+    ORDER BY users.username, subscriptions.endpoint;
+$$;
+
+
+ALTER FUNCTION public.chat_push_targets(p_message_id integer) OWNER TO postgres;
+
+--
+-- Name: chat_recipient_matches_message(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.chat_recipient_matches_message() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+BEGIN
+    IF TG_OP = 'UPDATE'
+       AND (NEW.message_id IS DISTINCT FROM OLD.message_id
+            OR NEW.sender_id IS DISTINCT FROM OLD.sender_id) THEN
+        RAISE EXCEPTION 'a recipient row may only change its read receipt'
+            USING ERRCODE = '2F003'; -- prohibited_sql_statement_attempted
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM messages
+        WHERE messages.id = NEW.message_id
+          AND messages.sender_id = NEW.sender_id
+    ) THEN
+        RAISE EXCEPTION 'message % does not belong to sender %', NEW.message_id, NEW.sender_id
+            USING ERRCODE = '2F003';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION public.chat_recipient_matches_message() OWNER TO postgres;
 
 --
 -- Name: correct_all_seq(); Type: FUNCTION; Schema: public; Owner: organizator_prod
@@ -676,6 +813,92 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: chat_favourites; Type: TABLE; Schema: public; Owner: organizator_prod
+--
+
+CREATE TABLE public.chat_favourites (
+    user_id integer NOT NULL,
+    favourite_id integer NOT NULL,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT chat_favourites_not_self CHECK ((user_id <> favourite_id))
+);
+
+ALTER TABLE ONLY public.chat_favourites FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE public.chat_favourites OWNER TO organizator_prod;
+
+--
+-- Name: chat_multimedia; Type: TABLE; Schema: public; Owner: organizator_prod
+--
+
+CREATE TABLE public.chat_multimedia (
+    id uuid NOT NULL,
+    message_id integer NOT NULL,
+    filename text NOT NULL,
+    mime_type text NOT NULL,
+    size_bytes bigint NOT NULL,
+    extension text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT chat_multimedia_size_bytes_check CHECK ((size_bytes >= 0))
+);
+
+ALTER TABLE ONLY public.chat_multimedia FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE public.chat_multimedia OWNER TO organizator_prod;
+
+--
+-- Name: chat_notification_prefs; Type: TABLE; Schema: public; Owner: organizator_prod
+--
+
+CREATE TABLE public.chat_notification_prefs (
+    user_id integer NOT NULL,
+    method text DEFAULT 'web'::text NOT NULL,
+    frequency text DEFAULT 'instant'::text NOT NULL,
+    email text,
+    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT chat_notification_prefs_frequency_check CHECK ((frequency = ANY (ARRAY['instant'::text, 'off'::text]))),
+    CONSTRAINT chat_notification_prefs_method_check CHECK ((method = ANY (ARRAY['none'::text, 'web'::text, 'email'::text])))
+);
+
+ALTER TABLE ONLY public.chat_notification_prefs FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE public.chat_notification_prefs OWNER TO organizator_prod;
+
+--
+-- Name: chat_push_config; Type: TABLE; Schema: public; Owner: organizator_prod
+--
+
+CREATE TABLE public.chat_push_config (
+    id boolean DEFAULT true NOT NULL,
+    private_key_pem text NOT NULL,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT chat_push_config_single CHECK (id)
+);
+
+
+ALTER TABLE public.chat_push_config OWNER TO organizator_prod;
+
+--
+-- Name: chat_push_subscriptions; Type: TABLE; Schema: public; Owner: organizator_prod
+--
+
+CREATE TABLE public.chat_push_subscriptions (
+    user_id integer NOT NULL,
+    endpoint text NOT NULL,
+    p256dh text NOT NULL,
+    auth text NOT NULL,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+
+ALTER TABLE ONLY public.chat_push_subscriptions FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE public.chat_push_subscriptions OWNER TO organizator_prod;
+
+--
 -- Name: contact; Type: TABLE; Schema: public; Owner: organizator_prod
 --
 
@@ -980,6 +1203,74 @@ ALTER SEQUENCE public.memo_id_seq OWNER TO organizator_prod;
 --
 
 ALTER SEQUENCE public.memo_id_seq OWNED BY public.memo.id;
+
+
+--
+-- Name: message_reactions; Type: TABLE; Schema: public; Owner: organizator_prod
+--
+
+CREATE TABLE public.message_reactions (
+    message_id integer NOT NULL,
+    user_id integer NOT NULL,
+    emoji text NOT NULL,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT message_reactions_emoji_length CHECK (((char_length(emoji) >= 1) AND (char_length(emoji) <= 32)))
+);
+
+ALTER TABLE ONLY public.message_reactions FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE public.message_reactions OWNER TO organizator_prod;
+
+--
+-- Name: message_recipients; Type: TABLE; Schema: public; Owner: organizator_prod
+--
+
+CREATE TABLE public.message_recipients (
+    message_id integer NOT NULL,
+    user_id integer NOT NULL,
+    sender_id integer NOT NULL,
+    read_at timestamp with time zone,
+    delivered_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+
+ALTER TABLE ONLY public.message_recipients FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE public.message_recipients OWNER TO organizator_prod;
+
+--
+-- Name: messages; Type: TABLE; Schema: public; Owner: organizator_prod
+--
+
+CREATE TABLE public.messages (
+    id integer NOT NULL,
+    sender_id integer NOT NULL,
+    body text DEFAULT ''::text NOT NULL,
+    reply_to_id integer,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    edited_at timestamp with time zone,
+    deleted boolean DEFAULT false NOT NULL,
+    deleted_at timestamp with time zone
+);
+
+ALTER TABLE ONLY public.messages FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE public.messages OWNER TO organizator_prod;
+
+--
+-- Name: messages_id_seq; Type: SEQUENCE; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE public.messages ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
+    SEQUENCE NAME public.messages_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
 
 
 --
@@ -1424,6 +1715,46 @@ ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_
 
 
 --
+-- Name: chat_favourites chat_favourites_pkey; Type: CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.chat_favourites
+    ADD CONSTRAINT chat_favourites_pkey PRIMARY KEY (user_id, favourite_id);
+
+
+--
+-- Name: chat_multimedia chat_multimedia_pkey; Type: CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.chat_multimedia
+    ADD CONSTRAINT chat_multimedia_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: chat_notification_prefs chat_notification_prefs_pkey; Type: CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.chat_notification_prefs
+    ADD CONSTRAINT chat_notification_prefs_pkey PRIMARY KEY (user_id);
+
+
+--
+-- Name: chat_push_config chat_push_config_pkey; Type: CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.chat_push_config
+    ADD CONSTRAINT chat_push_config_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: chat_push_subscriptions chat_push_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.chat_push_subscriptions
+    ADD CONSTRAINT chat_push_subscriptions_pkey PRIMARY KEY (endpoint);
+
+
+--
 -- Name: contact contact_pkey; Type: CONSTRAINT; Schema: public; Owner: organizator_prod
 --
 
@@ -1517,6 +1848,30 @@ ALTER TABLE ONLY public.memo_history
 
 ALTER TABLE ONLY public.memo
     ADD CONSTRAINT memo_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: message_reactions message_reactions_pkey; Type: CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.message_reactions
+    ADD CONSTRAINT message_reactions_pkey PRIMARY KEY (message_id, user_id, emoji);
+
+
+--
+-- Name: message_recipients message_recipients_pkey; Type: CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.message_recipients
+    ADD CONSTRAINT message_recipients_pkey PRIMARY KEY (message_id, user_id);
+
+
+--
+-- Name: messages messages_pkey; Type: CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.messages
+    ADD CONSTRAINT messages_pkey PRIMARY KEY (id);
 
 
 --
@@ -1632,6 +1987,27 @@ ALTER TABLE ONLY public.users
 
 
 --
+-- Name: chat_favourites_favourite_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX chat_favourites_favourite_id_idx ON public.chat_favourites USING btree (favourite_id);
+
+
+--
+-- Name: chat_multimedia_message_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX chat_multimedia_message_id_idx ON public.chat_multimedia USING btree (message_id);
+
+
+--
+-- Name: chat_push_subscriptions_user_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX chat_push_subscriptions_user_id_idx ON public.chat_push_subscriptions USING btree (user_id);
+
+
+--
 -- Name: contact_index; Type: INDEX; Schema: public; Owner: organizator_prod
 --
 
@@ -1671,6 +2047,48 @@ CREATE INDEX memo_acl_memo_group_id_idx ON public.memo_acl USING btree (memo_gro
 --
 
 CREATE INDEX memo_acl_user_group_id_idx ON public.memo_acl USING btree (user_group_id);
+
+
+--
+-- Name: message_reactions_message_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX message_reactions_message_id_idx ON public.message_reactions USING btree (message_id);
+
+
+--
+-- Name: message_recipients_sender_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX message_recipients_sender_id_idx ON public.message_recipients USING btree (sender_id);
+
+
+--
+-- Name: message_recipients_user_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX message_recipients_user_id_idx ON public.message_recipients USING btree (user_id);
+
+
+--
+-- Name: messages_created_at_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX messages_created_at_idx ON public.messages USING btree (created_at DESC);
+
+
+--
+-- Name: messages_reply_to_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX messages_reply_to_id_idx ON public.messages USING btree (reply_to_id);
+
+
+--
+-- Name: messages_sender_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX messages_sender_id_idx ON public.messages USING btree (sender_id);
 
 
 --
@@ -1716,10 +2134,57 @@ CREATE INDEX user_group_detail_user_id_idx ON public.user_group_detail USING btr
 
 
 --
+-- Name: message_recipients chat_recipient_matches_message; Type: TRIGGER; Schema: public; Owner: organizator_prod
+--
+
+CREATE TRIGGER chat_recipient_matches_message BEFORE INSERT OR UPDATE ON public.message_recipients FOR EACH ROW EXECUTE FUNCTION public.chat_recipient_matches_message();
+
+
+--
 -- Name: memo memo_owner_only_columns; Type: TRIGGER; Schema: public; Owner: organizator_prod
 --
 
 CREATE TRIGGER memo_owner_only_columns BEFORE UPDATE ON public.memo FOR EACH ROW EXECUTE FUNCTION public.memo_owner_only_columns();
+
+
+--
+-- Name: chat_favourites chat_favourites_favourite_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.chat_favourites
+    ADD CONSTRAINT chat_favourites_favourite_id_fkey FOREIGN KEY (favourite_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_favourites chat_favourites_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.chat_favourites
+    ADD CONSTRAINT chat_favourites_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_multimedia chat_multimedia_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.chat_multimedia
+    ADD CONSTRAINT chat_multimedia_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.messages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_notification_prefs chat_notification_prefs_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.chat_notification_prefs
+    ADD CONSTRAINT chat_notification_prefs_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_push_subscriptions chat_push_subscriptions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.chat_push_subscriptions
+    ADD CONSTRAINT chat_push_subscriptions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -1827,6 +2292,62 @@ ALTER TABLE ONLY public.memo_history
 
 
 --
+-- Name: message_reactions message_reactions_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.message_reactions
+    ADD CONSTRAINT message_reactions_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.messages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: message_reactions message_reactions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.message_reactions
+    ADD CONSTRAINT message_reactions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: message_recipients message_recipients_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.message_recipients
+    ADD CONSTRAINT message_recipients_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.messages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: message_recipients message_recipients_sender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.message_recipients
+    ADD CONSTRAINT message_recipients_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: message_recipients message_recipients_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.message_recipients
+    ADD CONSTRAINT message_recipients_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: messages messages_reply_to_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.messages
+    ADD CONSTRAINT messages_reply_to_id_fkey FOREIGN KEY (reply_to_id) REFERENCES public.messages(id) ON DELETE SET NULL;
+
+
+--
+-- Name: messages messages_sender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.messages
+    ADD CONSTRAINT messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: script script_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
 --
 
@@ -1848,6 +2369,127 @@ ALTER TABLE ONLY public.user_group_detail
 
 ALTER TABLE ONLY public.user_group_detail
     ADD CONSTRAINT user_group_detail_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_favourites; Type: ROW SECURITY; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE public.chat_favourites ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: chat_favourites chat_favourites_delete_own; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_favourites_delete_own ON public.chat_favourites FOR DELETE USING ((user_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: chat_favourites chat_favourites_insert_own; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_favourites_insert_own ON public.chat_favourites FOR INSERT WITH CHECK ((user_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: chat_favourites chat_favourites_select_own; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_favourites_select_own ON public.chat_favourites FOR SELECT USING ((user_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: chat_multimedia; Type: ROW SECURITY; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE public.chat_multimedia ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: chat_multimedia chat_multimedia_delete_sender; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_multimedia_delete_sender ON public.chat_multimedia FOR DELETE USING ((EXISTS ( SELECT 1
+   FROM public.messages message
+  WHERE ((message.id = chat_multimedia.message_id) AND (message.sender_id = (current_setting('organizator.current_user'::text))::integer) AND (NOT message.deleted)))));
+
+
+--
+-- Name: chat_multimedia chat_multimedia_insert_sender; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_multimedia_insert_sender ON public.chat_multimedia FOR INSERT WITH CHECK ((EXISTS ( SELECT 1
+   FROM public.messages message
+  WHERE ((message.id = chat_multimedia.message_id) AND (message.sender_id = (current_setting('organizator.current_user'::text))::integer) AND (NOT message.deleted)))));
+
+
+--
+-- Name: chat_multimedia chat_multimedia_select_participant; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_multimedia_select_participant ON public.chat_multimedia FOR SELECT USING ((EXISTS ( SELECT 1
+   FROM public.messages message
+  WHERE ((message.id = chat_multimedia.message_id) AND (NOT message.deleted)))));
+
+
+--
+-- Name: chat_notification_prefs; Type: ROW SECURITY; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE public.chat_notification_prefs ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: chat_notification_prefs chat_notification_prefs_insert_self; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_notification_prefs_insert_self ON public.chat_notification_prefs FOR INSERT WITH CHECK ((user_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: chat_notification_prefs chat_notification_prefs_select_self; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_notification_prefs_select_self ON public.chat_notification_prefs FOR SELECT USING ((user_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: chat_notification_prefs chat_notification_prefs_update_self; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_notification_prefs_update_self ON public.chat_notification_prefs FOR UPDATE USING ((user_id = (current_setting('organizator.current_user'::text))::integer)) WITH CHECK ((user_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: chat_push_subscriptions; Type: ROW SECURITY; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE public.chat_push_subscriptions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: chat_push_subscriptions chat_push_subscriptions_delete_own; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_push_subscriptions_delete_own ON public.chat_push_subscriptions FOR DELETE USING ((user_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: chat_push_subscriptions chat_push_subscriptions_insert_own; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_push_subscriptions_insert_own ON public.chat_push_subscriptions FOR INSERT WITH CHECK ((user_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: chat_push_subscriptions chat_push_subscriptions_select_own; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_push_subscriptions_select_own ON public.chat_push_subscriptions FOR SELECT USING ((user_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: chat_push_subscriptions chat_push_subscriptions_update_own; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY chat_push_subscriptions_update_own ON public.chat_push_subscriptions FOR UPDATE USING ((user_id = (current_setting('organizator.current_user'::text))::integer)) WITH CHECK ((user_id = (current_setting('organizator.current_user'::text))::integer));
 
 
 --
@@ -1876,6 +2518,95 @@ CREATE POLICY insert_policy ON public.users FOR INSERT WITH CHECK ((current_sett
 --
 
 ALTER TABLE public.memo ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: message_reactions; Type: ROW SECURITY; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE public.message_reactions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: message_reactions message_reactions_delete_self; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY message_reactions_delete_self ON public.message_reactions FOR DELETE USING (((user_id = (current_setting('organizator.current_user'::text))::integer) AND (EXISTS ( SELECT 1
+   FROM public.messages message
+  WHERE ((message.id = message_reactions.message_id) AND (NOT message.deleted))))));
+
+
+--
+-- Name: message_reactions message_reactions_insert_self; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY message_reactions_insert_self ON public.message_reactions FOR INSERT WITH CHECK (((user_id = (current_setting('organizator.current_user'::text))::integer) AND (EXISTS ( SELECT 1
+   FROM public.messages message
+  WHERE ((message.id = message_reactions.message_id) AND (NOT message.deleted))))));
+
+
+--
+-- Name: message_reactions message_reactions_select_participant; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY message_reactions_select_participant ON public.message_reactions FOR SELECT USING ((EXISTS ( SELECT 1
+   FROM public.messages message
+  WHERE ((message.id = message_reactions.message_id) AND (NOT message.deleted)))));
+
+
+--
+-- Name: message_recipients; Type: ROW SECURITY; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE public.message_recipients ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: message_recipients message_recipients_insert_sender; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY message_recipients_insert_sender ON public.message_recipients FOR INSERT WITH CHECK ((sender_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: message_recipients message_recipients_select_participant; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY message_recipients_select_participant ON public.message_recipients FOR SELECT USING (((user_id = (current_setting('organizator.current_user'::text))::integer) OR (sender_id = (current_setting('organizator.current_user'::text))::integer)));
+
+
+--
+-- Name: message_recipients message_recipients_update_reader; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY message_recipients_update_reader ON public.message_recipients FOR UPDATE USING ((user_id = (current_setting('organizator.current_user'::text))::integer)) WITH CHECK ((user_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: messages; Type: ROW SECURITY; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE public.messages ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: messages messages_insert_sender; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY messages_insert_sender ON public.messages FOR INSERT WITH CHECK ((sender_id = (current_setting('organizator.current_user'::text))::integer));
+
+
+--
+-- Name: messages messages_select_participant; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY messages_select_participant ON public.messages FOR SELECT USING (((sender_id = (current_setting('organizator.current_user'::text))::integer) OR (EXISTS ( SELECT 1
+   FROM public.message_recipients recipient
+  WHERE ((recipient.message_id = messages.id) AND (recipient.user_id = (current_setting('organizator.current_user'::text))::integer))))));
+
+
+--
+-- Name: messages messages_update_sender; Type: POLICY; Schema: public; Owner: organizator_prod
+--
+
+CREATE POLICY messages_update_sender ON public.messages FOR UPDATE USING ((sender_id = (current_setting('organizator.current_user'::text))::integer)) WITH CHECK ((sender_id = (current_setting('organizator.current_user'::text))::integer));
+
 
 --
 -- Name: users select_policy; Type: POLICY; Schema: public; Owner: organizator_prod
@@ -1925,6 +2656,14 @@ GRANT USAGE ON SCHEMA public TO organizator_stats;
 
 
 --
+-- Name: FUNCTION chat_push_forget(p_endpoint text); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.chat_push_forget(p_endpoint text) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.chat_push_forget(p_endpoint text) TO organizator_prod;
+
+
+--
 -- Name: FUNCTION memo_stats(); Type: ACL; Schema: public; Owner: organizator_stats
 --
 
@@ -1958,5 +2697,5 @@ GRANT SELECT ON TABLE public.users TO organizator_stats;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict MShuhWF2LLmVWGuOrSg8us0rXnqArnsJd65N8rNBx9rSt8NZfGjdHgbNqzVIcjd
+\unrestrict ZiVcXsUjn5HdHF3vIUQWajcaZchVFajjliF2gJa7lOGbV2w4GkBQ11YMN9H5i1t
 

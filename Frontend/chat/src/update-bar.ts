@@ -49,10 +49,14 @@ export function watch_for_chat_updates(): void {
   });
 
   void navigator.serviceWorker.ready.then((registration) => {
-    window.setInterval(() => {
+    const check = (): void => {
       registration.update().catch(() => {
         // Offline is the ordinary failure and has nothing to say.
       });
-    }, UPDATE_CHECK_MS);
+    };
+    // A phone may open the app only briefly. Checking on load as well as hourly is what lets a
+    // worker that predates the push handler be replaced before it receives the next push.
+    check();
+    window.setInterval(check, UPDATE_CHECK_MS);
   });
 }

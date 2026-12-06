@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The tulip from Frontend/Memo/images/tulip-blue.svg, as a white silhouette on transparency.
+  Android draws this in the status bar and tints it itself, so it must carry no colour and no
+  background. The viewBox leaves the same 2dp-in-24 margin the platform expects around a
+  notification icon.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="-10 -10 220 220">
+  <path
+    d="M 0 200 l 100 0 l 100 -100 l -100 0 l 0 -100 l -100 100 l 0 100 Z"
+    fill="#ffffff"
+  />
+</svg>

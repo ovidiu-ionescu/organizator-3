@@ -21,16 +21,31 @@ self.addEventListener("push", (event) => {
     typeof data.title === "string" && data.title !== ""
       ? data.title
       : "New chat message";
+  const options = {
+    body:
+      typeof data.body === "string" ? data.body : "You have a new chat message.",
+    tag: typeof data.tag === "string" ? data.tag : "chat",
+    // The coloured chat icon. Chrome on Android does not draw the badge without a large icon
+    // beside it.
+    icon: "/chat/notification-chat-icon.png",
+    // The small icon Android shows in the status bar is white on transparency and tinted by
+    // the platform; it is the tulip from tulip-blue.svg.
+    badge: "/chat/notification-tulip-badge.png",
+    data: { url: typeof data.url === "string" ? data.url : "/chat/" },
+  };
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body:
-        typeof data.body === "string"
-          ? data.body
-          : "You have a new chat message.",
-      tag: typeof data.tag === "string" ? data.tag : "chat",
-      icon: "/chat/pwa-icon-192.png",
-      data: { url: typeof data.url === "string" ? data.url : "/chat/" },
-    }),
+    (async () => {
+      try {
+        await self.registration.showNotification(title, options);
+      } catch {
+        // The platform refused an option — usually an icon it could not fetch. Say the same
+        // thing without images rather than letting Chrome show its generic notice instead.
+        await self.registration.showNotification(title, {
+          body: options.body,
+          tag: options.tag,
+        });
+      }
+    })(),
   );
 });
 

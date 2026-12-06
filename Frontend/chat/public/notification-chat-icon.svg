@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The chat app's own icon (the one in favicon.svg and the PWA manifest), in colour, for the large
+  notification icon. Chrome on Android needs a large icon for the notification; with only the
+  status-bar badge set, the badge is not drawn.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#101722"/>
+  <path d="M12 17h40a4 4 0 014 4v20a4 4 0 01-4 4H30l-12 9v-9h-6a4 4 0 01-4-4V21a4 4 0 014-4z" fill="#6ea8fe"/>
+  <circle cx="22" cy="31" r="3" fill="#101722"/>
+  <circle cx="32" cy="31" r="3" fill="#101722"/>
+  <circle cx="42" cy="31" r="3" fill="#101722"/>
+</svg>

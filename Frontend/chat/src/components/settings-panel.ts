@@ -1,4 +1,5 @@
 import { button, el } from "../dom";
+import { NOTIFICATION_BADGE, NOTIFICATION_ICON } from "../notification-assets";
 import type { NotificationFrequency, NotificationMethod, Preferences } from "../types";
 
 export interface PreferencesRequest {
@@ -18,6 +19,7 @@ export class SettingsPanel extends HTMLElement {
   private readonly frequency: HTMLSelectElement;
   private readonly email: HTMLInputElement;
   private readonly permission: HTMLButtonElement;
+  private readonly test_notification: HTMLButtonElement;
   private readonly status: HTMLElement;
 
   constructor() {
@@ -68,6 +70,12 @@ export class SettingsPanel extends HTMLElement {
     this.permission = button("Allow browser notifications", "button");
     form.append(this.permission);
 
+    // Shows the two images without waiting for somebody else to send a message: a notification
+    // that looks wrong is then a browser/asset question, not a push delivery one.
+    this.test_notification = button("Send a test notification", "button");
+    this.test_notification.disabled = true;
+    form.append(this.test_notification);
+
     this.status = el("p", "settings-status");
     this.status.setAttribute("role", "status");
     this.status.setAttribute("aria-live", "polite");
@@ -89,6 +97,9 @@ export class SettingsPanel extends HTMLElement {
       this.update_permission_state();
     });
     this.permission.addEventListener("click", () => void this.ask_permission());
+    this.test_notification.addEventListener("click", () =>
+      void this.send_test_notification(),
+    );
 
     this.dialog.append(form);
   }
@@ -162,8 +173,10 @@ export class SettingsPanel extends HTMLElement {
     if (Notification.permission === "granted") {
       this.permission.textContent = "Browser notifications are allowed";
       this.permission.disabled = true;
+      this.test_notification.disabled = false;
       return;
     }
+    this.test_notification.disabled = true;
     if (Notification.permission === "denied") {
       // requestPermission() answers "denied" without a prompt now; only site settings can undo it.
       this.permission.textContent = "Notifications are blocked in the browser settings";
@@ -172,6 +185,25 @@ export class SettingsPanel extends HTMLElement {
     }
     this.permission.textContent = "Allow browser notifications";
     this.permission.disabled = this.method.value !== "web";
+  }
+
+  private async send_test_notification(): Promise<void> {
+    if (!("Notification" in window) || Notification.permission !== "granted") {
+      this.show_status("Allow browser notifications first.", true);
+      return;
+    }
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      await registration.showNotification("Organizator Chat", {
+        body: "Notifications are working.",
+        tag: "chat-test",
+        icon: NOTIFICATION_ICON,
+        badge: NOTIFICATION_BADGE,
+      });
+      this.show_status("Test notification sent.", false);
+    } catch {
+      this.show_status("The browser refused the test notification.", true);
+    }
   }
 
   private async ask_permission(): Promise<void> {

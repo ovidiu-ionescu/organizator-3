@@ -139,6 +139,18 @@ registered at `/chat/sw.js`, so its scope is `/chat/`. The memo worker keeps its
   notification while the page is closed, and it focuses an open chat (or opens `/chat/`) when a
   notification is chosen. The page uses `registration.showNotification` where `new Notification`
   is not allowed — Chrome on Android in particular.
+- The large icon is `notification-chat-icon.png`, the chat app's own icon (`favicon.svg`) in
+  colour. Android needs it: with only the status-bar badge set, the badge is not drawn. The
+  small status-bar icon is `notification-tulip-badge.png`, the tulip from the memo app's
+  `tulip-blue.svg` as a white silhouette on transparency, tinted by the platform. Their SVG
+  sources sit beside the PNGs in `public/`; the PNGs are rendered with ImageMagick:
+  ```bash
+  magick -background none notification-chat-icon.svg -resize 192x192 PNG32:notification-chat-icon.png
+  magick -background none notification-tulip-badge.svg -resize 96x96 PNG32:notification-tulip-badge.png
+  ```
+  The file names carry what the image is because browsers cache notification images by URL:
+  changing the art under an old name can keep the previous image, or a failed fetch, in place.
+  Settings → **Send a test notification** shows both images without waiting for a message.
 
 nginx must serve `/chat/manifest.webmanifest` as `application/manifest+json`; the snippet has the
 exact location for it. Without that the app still works, but some browsers will not offer to
