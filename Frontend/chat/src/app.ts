@@ -30,6 +30,7 @@ import { button, el } from "./dom";
 import { default_recipients } from "./destinations";
 import { empty_filters, filter_is_active, matches_filters } from "./filters";
 import type { Filters } from "./filters";
+import { open_image } from "./lightbox";
 import { log_error, log_info, log_warn } from "./log";
 import { load_markdown } from "./markdown";
 import { NOTIFICATION_BADGE, NOTIFICATION_ICON } from "./notification-assets";
@@ -275,6 +276,12 @@ class ChatApplication {
     this.message_list.addEventListener("jump-to-message", (event) => {
       const id = (event as CustomEvent<number>).detail;
       void this.jump_to_message(id);
+    });
+    this.message_list.addEventListener("view-image", (event) => {
+      const { url, alt } = (
+        event as CustomEvent<{ url: string; alt: string }>
+      ).detail;
+      open_image(url, alt);
     });
     this.message_list.addEventListener("edit-save", (event) => {
       const { message, body } = (

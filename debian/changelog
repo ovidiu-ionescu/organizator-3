@@ -1,3 +1,8 @@
+organizator (0.1.69) UNRELEASED; urgency=medium
+
+  * added button to close image view in chat
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Sun, 06 Dec 2026 17:29:37 +0100
 organizator (0.1.68) UNRELEASED; urgency=medium
 
   * custom icons for Android notifications

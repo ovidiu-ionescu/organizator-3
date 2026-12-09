@@ -201,6 +201,18 @@ export class ChatMessageItem extends HTMLElement {
         link.href = url;
         link.target = "_blank";
         link.rel = "noreferrer";
+        link.addEventListener("click", (event) => {
+          // In an installed iOS PWA a new tab is the app itself, with no browser controls and
+          // no way back. The page's own viewer closes; the href stays for open-in-new-tab.
+          event.preventDefault();
+          this.dispatchEvent(
+            new CustomEvent<{ url: string; alt: string }>("view-image", {
+              detail: { url, alt: attachment.filename },
+              bubbles: true,
+              composed: true,
+            }),
+          );
+        });
         const image = el("img");
         image.src = url;
         image.alt = attachment.filename;
