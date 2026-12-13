@@ -2,14 +2,15 @@ use std::fmt::{Display, Formatter};
 
 use crate::app_error::AppError;
 use crate::security::security_settings::SecurityConfig;
+use argon2::password_hash::rand_core::OsRng;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use ed25519_dalek::SigningKey;
+use ed25519_dalek::pkcs8::EncodePrivateKey;
 use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode, get_current_timestamp,
 };
 use reqwest::Client;
-use ring::rand::SystemRandom;
-use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 use utoipa::ToSchema;
@@ -111,18 +112,20 @@ pub struct PublicKeyResponse {
 impl Jot {
     pub fn autogenerate(security_config: &SecurityConfig) -> Result<Jot, AppError> {
         info!("Generating new keypair");
-        let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+        let signing_key = SigningKey::generate(&mut OsRng);
+        let document = signing_key
+            .to_pkcs8_der()
             .map_err(|_| "could not generate pkcs8")?;
-        let encoding_key = EncodingKey::from_ed_der(document.as_ref());
-        let pair = Ed25519KeyPair::from_pkcs8(document.as_ref()).map_err(|_| "key was rejected")?;
-        let decoding_key = DecodingKey::from_ed_der(pair.public_key().as_ref());
+        let encoding_key = EncodingKey::from_ed_der(document.as_bytes());
+        let public = signing_key.verifying_key().to_bytes();
+        let decoding_key = DecodingKey::from_ed_der(&public);
 
         let session_expiry = security_config.session_expiry;
         let session_expiry_grace_period = security_config.session_expiry_grace_period;
         let long_session_expiry = security_config.long_session_expiry;
         let long_session_expiry_grace_period = security_config.long_session_expiry_grace_period;
 
-        let public_key = BASE64.encode(pair.public_key().as_ref());
+        let public_key = BASE64.encode(public);
 
         Ok(Jot {
             encoding_key,

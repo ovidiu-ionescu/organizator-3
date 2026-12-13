@@ -14,7 +14,6 @@ indoc.workspace = true
 jsonwebtoken.workspace = true
 mimalloc.workspace = true
 password-hash.workspace = true
-ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

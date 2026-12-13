@@ -24,8 +24,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
+use hmac_sha1_compact::HMAC;
 use mimalloc::MiMalloc;
-use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -807,8 +807,7 @@ fn stun_url_from_turn(url: &str) -> Option<String> {
 }
 
 fn turn_credential(secret: &str, username: &str) -> String {
-    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret.as_bytes());
-    BASE64.encode(hmac::sign(&key, username.as_bytes()).as_ref())
+    BASE64.encode(HMAC::mac(username.as_bytes(), secret.as_bytes()))
 }
 
 #[cfg(test)]

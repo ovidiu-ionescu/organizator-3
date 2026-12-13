@@ -23,14 +23,16 @@ axum-prometheus = "0.10.1"
 base64 = "0.22.1"
 deadpool-postgres = "0.14.1"
 dirs = "6.0.0"
+ed25519-dalek = { version = "2.2.0", features = ["pkcs8", "rand_core"] }
 futures-util = "0.3"
+hmac-sha1-compact = "1.1.9"
 indoc = "2.0.7"
 jsonwebtoken = { version = "10.4.0", features = ["rust_crypto"] }
+jwt-simple = "0.11.9"
 mimalloc = "0.1.52"
 password-hash = "0.6.1"
 regex = "1"
 reqwest = { version = "0.13.4", features = ["json"] }
-ring = "0.17.14"
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.19"

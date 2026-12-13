@@ -9,9 +9,8 @@
 //! ever received a push again.
 
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use jwt_simple::algorithms::ES256KeyPair;
 use web_push::{
     ContentEncoding, PartialVapidSignatureBuilder, SubscriptionInfo, VapidSignatureBuilder,
     WebPushMessage, WebPushMessageBuilder,
@@ -78,22 +77,9 @@ pub async fn load_or_create_keys(
 }
 
 fn generate_private_key_pem() -> Result<String, String> {
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
-        .map_err(|_| "could not generate a VAPID key".to_string())?;
-    Ok(pem_wrap("PRIVATE KEY", pkcs8.as_ref()))
-}
-
-/// The private key in the PEM shape the web-push parser accepts.
-fn pem_wrap(tag: &str, der: &[u8]) -> String {
-    let encoded = STANDARD.encode(der);
-    let mut pem = format!("-----BEGIN {tag}-----\n");
-    for chunk in encoded.as_bytes().chunks(64) {
-        pem.push_str(std::str::from_utf8(chunk).expect("base64 is ASCII"));
-        pem.push('\n');
-    }
-    pem.push_str(&format!("-----END {tag}-----\n"));
-    pem
+    ES256KeyPair::generate()
+        .to_pem()
+        .map_err(|error| format!("could not serialise the VAPID key: {error:?}"))
 }
 
 /// Encrypt and sign one payload for one subscription. No network here, so it is testable.
@@ -165,8 +151,6 @@ pub async fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::agreement::{ECDH_P256, EphemeralPrivateKey};
-    use ring::rand::SecureRandom;
 
     fn test_keys() -> VapidKeys {
         let pem = generate_private_key_pem().unwrap();
@@ -179,17 +163,14 @@ mod tests {
         }
     }
 
+    /// A public subscription from the web-push crate's own test fixture. Nothing is sent; the
+    /// values only have to be a valid uncompressed P-256 point and a 16-byte auth secret.
     fn test_target() -> PushTarget {
-        let rng = SystemRandom::new();
-        let private = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
-        let public = private.compute_public_key().unwrap();
-        let mut auth = [0u8; 16];
-        rng.fill(&mut auth).unwrap();
         PushTarget {
             username: "bob".to_string(),
             endpoint: "https://push.example.test/send/abc".to_string(),
-            p256dh: URL_SAFE_NO_PAD.encode(public.as_ref()),
-            auth: URL_SAFE_NO_PAD.encode(auth),
+            p256dh: "BGa4N1PI79lboMR_YrwCiCsgp35DRvedt7opHcf0yM3iOBTSoQYqQLwWxAfRKE6tsDnReWmhsImkhDF_DBdkNSU".to_string(),
+            auth: "EvcWjEgzr4rbvhfi3yds0A".to_string(),
         }
     }
 
