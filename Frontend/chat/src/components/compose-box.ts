@@ -2,6 +2,7 @@ import { attachment_summary, first_image } from "../attachments";
 import { media_url } from "../api";
 import { button, el, format_size } from "../dom";
 import { render_markdown } from "../markdown";
+import { markdown_link_for_paste } from "../paste-link";
 import { reply_label, reply_recipients } from "../state";
 import type { ChatMessage, Contact } from "../types";
 
@@ -276,6 +277,7 @@ export class ChatCompose extends HTMLElement {
         this.submit();
       }
     });
+    this.body.addEventListener("paste", (event) => this.handle_paste(event));
 
     this.picker_button.addEventListener("click", () => {
       this.picker.hidden = !this.picker.hidden;
@@ -297,6 +299,20 @@ export class ChatCompose extends HTMLElement {
 
   disconnectedCallback(): void {
     this.clear_preview_urls();
+  }
+
+  /**
+   * A clipboard holding only a URL becomes a markdown link, the way the memo editor does it.
+   * Prose that happens to contain a URL is left to the browser: turning part of a sentence
+   * into markdown is not this.
+   */
+  private handle_paste(event: ClipboardEvent): void {
+    const text = event.clipboardData?.getData("text/plain");
+    if (text === undefined) return;
+    const link = markdown_link_for_paste(text);
+    if (link === null) return;
+    event.preventDefault();
+    insert_text(this.body, link);
   }
 
   private submit(): void {
@@ -485,6 +501,20 @@ export class ChatCompose extends HTMLElement {
       cancel,
     );
   }
+}
+
+/**
+ * Replace the selection with text and raise the input event. Writing the value in code raises
+ * none by itself, and the send button and preview read the event.
+ */
+function insert_text(textarea: HTMLTextAreaElement, text: string): void {
+  const start = textarea.selectionStart;
+  const end = textarea.selectionEnd;
+  const value = textarea.value;
+  textarea.value = `${value.slice(0, start)}${text}${value.slice(end)}`;
+  textarea.selectionStart = start;
+  textarea.selectionEnd = start + text.length;
+  textarea.dispatchEvent(new Event("input"));
 }
 
 /** The arrow drawn inside the send button; inline so it takes the button's colour. */
