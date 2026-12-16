@@ -480,26 +480,30 @@ export class ChatCompose extends HTMLElement {
       thumb.alt = image.filename;
       this.reply_area.append(thumb);
     }
-    const text = reply.body.replace(/\s+/g, " ").trim();
-    const excerpt = text.length > 100 ? `${text.slice(0, 97)}…` : text;
-    // An image-only message has no text to quote; say what it is so the reply has a subject.
-    const summary = reply.deleted
-      ? "a deleted message"
-      : excerpt || attachment_summary(reply.attachments) || "an empty message";
+    const text = el("span", "compose-reply-text");
+    text.append(`Replying to ${reply_label(reply, this.self_name)}: `);
+    const body = el("span", "compose-reply-body");
+    if (reply.deleted) {
+      body.textContent = "a deleted message";
+    } else {
+      const html = render_markdown(reply.body);
+      if (html !== null && reply.body.trim() !== "") {
+        body.innerHTML = html;
+      } else if (reply.body.trim() !== "") {
+        body.textContent = reply.body.replace(/\s+/g, " ").trim();
+      } else {
+        // An image-only message has no text to quote; say what it is so the reply has a subject.
+        body.textContent = attachment_summary(reply.attachments) || "an empty message";
+      }
+    }
+    text.append(body);
     const cancel = button("×", "compose-reply-cancel");
     cancel.setAttribute("aria-label", "Stop replying");
     cancel.addEventListener("click", () => {
       this.reply = null;
       this.render_reply();
     });
-    this.reply_area.append(
-      el(
-        "span",
-        "compose-reply-text",
-        `Replying to ${reply_label(reply, this.self_name)}: ${summary}`,
-      ),
-      cancel,
-    );
+    this.reply_area.append(text, cancel);
   }
 }
 

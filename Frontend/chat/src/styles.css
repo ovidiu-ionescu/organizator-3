@@ -531,8 +531,38 @@ textarea:focus-visible {
 }
 
 .reply-body {
+  max-height: 10rem;
+  overflow: auto;
   color: var(--text);
   overflow-wrap: anywhere;
+}
+
+.reply-body > :first-child {
+  margin-top: 0;
+}
+
+.reply-body > :last-child {
+  margin-bottom: 0;
+}
+
+.reply-body p {
+  margin: 0.25rem 0;
+}
+
+.reply-body pre {
+  overflow-x: auto;
+  padding: 0.4rem;
+  background: var(--bg);
+  border-radius: 4px;
+}
+
+.reply-body img {
+  max-width: 100%;
+  height: auto;
+}
+
+.reply-body a {
+  color: var(--accent);
 }
 
 .reply-thumb {
@@ -931,7 +961,45 @@ textarea:focus-visible {
 
 .compose-reply-text {
   flex: 1;
+  max-height: 4.5rem;
+  overflow: hidden;
   overflow-wrap: anywhere;
+}
+
+/* The quoted parent is rendered markdown, flattened so it stays a compact preview. */
+.compose-reply-body {
+  overflow-wrap: anywhere;
+}
+
+.compose-reply-body p,
+.compose-reply-body h1,
+.compose-reply-body h2,
+.compose-reply-body h3,
+.compose-reply-body h4,
+.compose-reply-body h5,
+.compose-reply-body h6 {
+  display: inline;
+  margin: 0;
+  font-size: inherit;
+}
+
+.compose-reply-body p + p::before {
+  content: " ";
+}
+
+.compose-reply-body a {
+  color: var(--accent);
+}
+
+.compose-reply-body pre {
+  display: inline;
+  padding: 0;
+  background: none;
+}
+
+.compose-reply-body img {
+  max-height: 2.5rem;
+  vertical-align: middle;
 }
 
 .compose-reply-thumb {

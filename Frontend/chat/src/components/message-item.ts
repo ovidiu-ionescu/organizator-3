@@ -3,7 +3,7 @@ import { button, el, format_size, format_time } from "../dom";
 import { render_markdown } from "../markdown";
 import { media_url } from "../api";
 import { reacted_with, read_summary } from "../state";
-import type { Attachment, ChatMessage } from "../types";
+import type { Attachment, ChatMessage, ReplyRef } from "../types";
 
 const REACTION_CHOICES = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 
@@ -73,9 +73,11 @@ export class ChatMessageItem extends HTMLElement {
 
     const original_id = message.replyTo?.id ?? message.replyToId;
     if (original_id !== null) {
-      // A button, not a blockquote: following the quote to the message it answers is an action
-      // a keyboard must be able to take too.
-      const quote = button("", "message-reply");
+      // A div rather than a button: the quoted parent is rendered markdown and can contain
+      // links, which a button would swallow. Everything except a link follows the quote.
+      const quote = el("div", "message-reply");
+      quote.setAttribute("role", "button");
+      quote.setAttribute("tabindex", "0");
       quote.setAttribute("aria-label", "Go to the message this replies to");
       if (message.replyTo !== null) {
         const reply = message.replyTo;
@@ -88,12 +90,7 @@ export class ChatMessageItem extends HTMLElement {
           thumb.loading = "lazy";
           quote.append(thumb);
         }
-        const text = reply.deleted
-          ? "a deleted message"
-          : excerpt(reply.body) ||
-            attachment_summary(reply.attachments) ||
-            "an empty message";
-        quote.append(el("span", "reply-body", text));
+        quote.append(this.reply_body(reply));
       } else {
         // The database keeps the original of somebody else's message out of a recipient's view;
         // the id is enough to ask for it when the quote is chosen.
@@ -102,7 +99,17 @@ export class ChatMessageItem extends HTMLElement {
           el("span", "reply-body", `#${original_id}`),
         );
       }
-      quote.addEventListener("click", () => this.emit("jump-to-message", original_id));
+      quote.addEventListener("click", (event) => {
+        if (inside_link(event.target)) return;
+        this.emit("jump-to-message", original_id);
+      });
+      quote.addEventListener("keydown", (event) => {
+        if (inside_link(event.target)) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          this.emit("jump-to-message", original_id);
+        }
+      });
       article.append(quote);
     }
 
@@ -153,6 +160,24 @@ export class ChatMessageItem extends HTMLElement {
     if (actions.childElementCount > 0) article.append(actions);
 
     this.replaceChildren(article);
+  }
+
+  /** The parent message as the reader sees it, rendered the same way as a message body. */
+  private reply_body(reply: ReplyRef): HTMLElement {
+    const body = el("div", "reply-body");
+    if (reply.deleted) {
+      body.textContent = "a deleted message";
+      return body;
+    }
+    const html = render_markdown(reply.body);
+    if (html !== null && reply.body.trim() !== "") {
+      body.innerHTML = html;
+    } else if (reply.body.trim() !== "") {
+      body.textContent = reply.body;
+    } else {
+      body.textContent = attachment_summary(reply.attachments) || "an empty message";
+    }
+    return body;
   }
 
   private edit_form(message: ChatMessage): HTMLElement {
@@ -324,9 +349,9 @@ export class ChatMessageItem extends HTMLElement {
   }
 }
 
-function excerpt(body: string): string {
-  const text = body.replace(/\s+/g, " ").trim();
-  return text.length > 120 ? `${text.slice(0, 117)}…` : text;
+/** A click or key press on a link inside the quote belongs to the link, not the jump. */
+function inside_link(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("a") !== null;
 }
 
 if (!customElements.get("chat-message-item")) {
