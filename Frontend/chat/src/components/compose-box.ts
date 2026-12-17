@@ -1,5 +1,6 @@
 import { attachment_summary, first_image } from "../attachments";
 import { media_url } from "../api";
+import { clipboard_images } from "../clipboard-images";
 import { button, el, format_size } from "../dom";
 import { render_markdown } from "../markdown";
 import { markdown_link_for_paste } from "../paste-link";
@@ -311,13 +312,26 @@ export class ChatCompose extends HTMLElement {
   }
 
   /**
-   * A clipboard holding only a URL becomes a markdown link, the way the memo editor does it.
-   * Prose that happens to contain a URL is left to the browser: turning part of a sentence
-   * into markdown is not this.
+   * A pasted image — a screenshot or a picture copied in another app — is attached to the
+   * message, the same as one chosen with "Choose photo". Otherwise a clipboard holding only a
+   * URL becomes a markdown link, the way the memo editor does it; prose that happens to
+   * contain a URL is left to the browser.
    */
   private handle_paste(event: ClipboardEvent): void {
-    const text = event.clipboardData?.getData("text/plain");
-    if (text === undefined) return;
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+
+    const images = clipboard_images(clipboard);
+    if (images.length > 0) {
+      event.preventDefault();
+      this.files = [...this.files, ...images];
+      this.render_files();
+      if (this.preview_visible) this.render_preview();
+      this.update_send_state();
+      return;
+    }
+
+    const text = clipboard.getData("text/plain");
     const link = markdown_link_for_paste(text);
     if (link === null) return;
     event.preventDefault();

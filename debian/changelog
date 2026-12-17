@@ -1,6 +1,12 @@
+organizator (0.1.73) UNRELEASED; urgency=medium
+
+  * display the memo id in the toolbar
+  * allow copy/paste of images in chat
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Thu, 17 Dec 2026 16:45:37 +0100
 organizator (0.1.72) UNRELEASED; urgency=medium
 
-  * only show join when clicking to a videocall link
+  * only show join when clicking on a videocall link
   * added a button to create a videocall link from the chat
 
  -- Ovidiu Ionescu <ovidiu@ionescu.net>  Wed, 16 Dec 2026 22:32:24 +0100

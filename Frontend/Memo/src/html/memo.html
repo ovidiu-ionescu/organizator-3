@@ -4,6 +4,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta charset="utf-8">
     <meta name="theme-color" content="#000000">
+    <!-- Launch from the home screen without Safari's URL bar and toolbars. Android reads the
+         manifest's display; iOS looks for these meta tags when the icon is added. -->
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
+    <meta name="apple-mobile-web-app-title" content="Organizator">
     <!-- The theme is applied here, before anything is drawn, so the app does not flash the
          default and then change on every start. A module script would be too late: modules run
          after the page has been parsed. The key is also in src/main/dom/theme.ts, which is what

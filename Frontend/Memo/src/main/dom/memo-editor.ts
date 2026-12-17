@@ -136,6 +136,16 @@ const template = `
            narrow that they do not fit, they wrap as they always did rather than being flattened. */
         flex: 0 0 auto;
       }
+      #memo_id {
+        margin-left: 0.4rem;
+        min-width: 0;
+        overflow: hidden;
+        color: var(--memo-del, gray);
+        font-size: 0.85rem;
+        font-variant-numeric: tabular-nums;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
       #modal_password {
         position: fixed;
         top: 0;
@@ -295,6 +305,7 @@ const template = `
         <img-inline-svg id="edit_button" src="/images/ic_create_48px.svg" title="toggle edit/view"></img-inline-svg>
         <img-inline-svg id="share_button" src="/images/share-white-48dp.svg" title="show sharing status"></img-inline-svg>
         <img-inline-svg id="history_button" src="/images/ic_history_48px.svg" title="show history"></img-inline-svg>
+        <span id="memo_id" title="memo id"></span>
       </nav>
       <!-- Above the memo rather than below it: what a save did is read before the text is, not
            after scrolling to the end of it. -->
@@ -400,6 +411,7 @@ export class MemoEditor extends HTMLElement {
 
     // There is no memo yet, so there is no history to show.
     this._show_history_button();
+    this._show_memo_id();
 
     // show the password dialog
     this.$.password_button.addEventListener("click", async () => {
@@ -669,6 +681,7 @@ export class MemoEditor extends HTMLElement {
       if (event.detail.old_id === this._memoId) {
         this._memoId = event.detail.new_id;
         this._show_history_button();
+        this._show_memo_id();
         window.history.replaceState(null, "", `/memo/${event.detail.new_id}`);
       }
     });
@@ -747,6 +760,7 @@ export class MemoEditor extends HTMLElement {
   set memoId(memoId: number) {
     this._memoId = memoId;
     this._show_history_button();
+    this._show_memo_id();
   }
 
   set memogroup(memogroup: Undef<IdName>) {
@@ -902,6 +916,7 @@ export class MemoEditor extends HTMLElement {
 
   new_memo() {
     this._memoId = -+new Date();
+    this._show_memo_id();
     konsole.log("New memo in editor", this._memoId);
     window.history.replaceState(null, "", `/memo/${this._memoId}`);
     this.memogroup = undefined;
@@ -951,6 +966,7 @@ export class MemoEditor extends HTMLElement {
     await this.save_local_only({ type: "set_memo" });
 
     this._memoId = memo.id;
+    this._show_memo_id();
     this._memogroup = memo.memogroup;
     this._user = memo.user;
     this.value = memo.text;
@@ -987,6 +1003,7 @@ export class MemoEditor extends HTMLElement {
   show_status(text: string) {
     konsole.log("Display status in editor", text);
     this._memoId = undefined;
+    this._show_memo_id();
     this._memogroup = undefined;
     this._user = undefined;
     this.value = text;
@@ -1066,6 +1083,17 @@ export class MemoEditor extends HTMLElement {
     // Not `hidden`: the element's own shadow styles set a display on the host, which would win
     // over the user-agent's rule for the attribute.
     button.style.display = available ? "" : "none";
+  }
+
+  /**
+   * The id beside the toolbar icons: the number in the page's /memo/<id> URL, dimmed. A new
+   * memo has only a negative placeholder until its first save, so it shows nothing until then.
+   */
+  _show_memo_id() {
+    const element = this.$.memo_id;
+    if (!element) return;
+    element.innerText =
+      this._memoId !== undefined && this._memoId > 0 ? String(this._memoId) : "";
   }
 
   async _show_sharing() {
