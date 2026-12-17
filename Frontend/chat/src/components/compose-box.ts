@@ -5,6 +5,7 @@ import { render_markdown } from "../markdown";
 import { markdown_link_for_paste } from "../paste-link";
 import { reply_label, reply_recipients } from "../state";
 import type { ChatMessage, Contact } from "../types";
+import { videocall_invite } from "../videocall-invite";
 
 export interface SendRequest {
   body: string;
@@ -127,6 +128,13 @@ export class ChatCompose extends HTMLElement {
     camera_button.addEventListener("click", () => this.camera_input.click());
     gallery_button.addEventListener("click", () => this.gallery_input.click());
 
+    const invite_button = button("Video call invite", "button compose-attach-label");
+    invite_button.addEventListener("click", () => {
+      const invite = videocall_invite(crypto.randomUUID(), window.location.origin);
+      insert_text(this.body, invite);
+      this.body.focus();
+    });
+
     attach_row.append(
       this.file_input,
       this.camera_input,
@@ -134,6 +142,7 @@ export class ChatCompose extends HTMLElement {
       attach_button,
       camera_button,
       gallery_button,
+      invite_button,
       this.preview_button,
     );
     this.form.append(attach_row, this.file_list);

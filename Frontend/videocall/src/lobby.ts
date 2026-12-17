@@ -31,6 +31,38 @@ export function show_lobby(root: HTMLElement, options: LobbyOptions): void {
   heading.id = "lobby-heading";
   const signed_in = el("p", "lobby-signed-in", `Signed in as ${options.me.name}.`);
 
+  const note = el(
+    "p",
+    "lobby-note",
+    "Joining asks for your camera and microphone. You can join without them and still " +
+      "watch and listen.",
+  );
+
+  // A room link already says which call this is. Offering "start a new call" there only puts a
+  // second, wrong action beside the one the reader followed the link for.
+  if (options.requested_room !== null) {
+    const room_id = options.requested_room;
+    const join_button = el("button", "button primary lobby-start", "Join call");
+    join_button.type = "button";
+    join_button.addEventListener("click", () => options.on_join(room_id));
+
+    card.append(
+      mark,
+      heading,
+      signed_in,
+      el("p", "lobby-invite", "You were invited to this room."),
+      el("p", "lobby-room", `Room ${room_id.slice(0, 8)}`),
+    );
+    if (options.notice !== null) {
+      card.append(el("p", "lobby-notice", options.notice));
+    }
+    card.append(join_button, note);
+    element.append(card);
+    root.replaceChildren(element);
+    join_button.focus();
+    return;
+  }
+
   const start_button = el("button", "button primary lobby-start", "Start a new call");
   start_button.type = "button";
   start_button.addEventListener("click", () => options.on_join(new_room_id()));
@@ -47,7 +79,6 @@ export function show_lobby(root: HTMLElement, options: LobbyOptions): void {
   input.autocomplete = "off";
   input.spellcheck = false;
   input.placeholder = "123e4567-e89b-…";
-  if (options.requested_room !== null) input.value = options.requested_room;
 
   const join_button = el("button", "button join-button", "Join call");
   join_button.type = "submit";
@@ -70,27 +101,12 @@ export function show_lobby(root: HTMLElement, options: LobbyOptions): void {
     options.on_join(room_id);
   });
 
-  const note = el(
-    "p",
-    "lobby-note",
-    "Joining asks for your camera and microphone. You can join without them and still " +
-      "watch and listen.",
-  );
-
   card.append(mark, heading, signed_in);
-  if (options.requested_room !== null) {
-    card.append(el("p", "lobby-invite", "You were invited to this room."));
-  }
   if (options.notice !== null) {
     card.append(el("p", "lobby-notice", options.notice));
   }
   card.append(start_button, divider, form, note);
   element.append(card);
   root.replaceChildren(element);
-
-  if (options.requested_room !== null) {
-    join_button.focus();
-  } else {
-    start_button.focus();
-  }
+  start_button.focus();
 }
