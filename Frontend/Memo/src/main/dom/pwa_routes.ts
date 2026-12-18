@@ -104,4 +104,8 @@ export const PWA_EXTRA_PRECACHE: string[] = [
   '/images/more_vert.svg',
   // memo-editor.ts, the button that inserts a link to where the reader is
   '/images/ic_place_48px.svg',
+  // The share target's own listener, imported by the worker. Precache is what puts its bytes
+  // into the worker's revision, so changing how a share is handled offers the new worker; it is
+  // never fetched by the page (the worker receives the share, not the page).
+  '/share-target.js',
 ];

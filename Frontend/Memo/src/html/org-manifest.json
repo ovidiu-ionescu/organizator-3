@@ -38,6 +38,10 @@
         {
           "name": "ics",
           "accept": ["text/calendar", ".ics", "application/ics"]
+        },
+        {
+          "name": "images",
+          "accept": ["image/*"]
         }
       ]
     }

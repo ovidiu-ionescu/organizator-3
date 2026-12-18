@@ -31,6 +31,7 @@ import { default_recipients } from "./destinations";
 import { empty_filters, filter_is_active, matches_filters } from "./filters";
 import type { Filters } from "./filters";
 import { open_image } from "./lightbox";
+import { shared_id_from_url, take_shared_files } from "./share-target";
 import { log_error, log_info, log_warn } from "./log";
 import { load_markdown } from "./markdown";
 import { NOTIFICATION_BADGE, NOTIFICATION_ICON } from "./notification-assets";
@@ -227,8 +228,39 @@ class ChatApplication {
     }
 
     await this.load_messages();
+    await this.attach_shared_files();
     this.connect_socket();
     log_info("chat ready", { user: this.self_name, contacts: this.contacts.length });
+  }
+
+  /**
+   * An image shared from another app landed here as /chat/?share=<id>: the worker stored it in
+   * a Cache, and this puts it in the compose box so the reader only has to choose recipients.
+   * The id is taken out of the address afterwards, so a reload does not ask for a share that
+   * has already been consumed.
+   */
+  private async attach_shared_files(): Promise<void> {
+    const id = shared_id_from_url(window.location.search);
+    if (id === null) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("share");
+    window.history.replaceState(null, "", url);
+    const files = await take_shared_files(id);
+    if (files.length === 0) {
+      this.show_status(
+        "The shared image could not be read. Choose it with “Choose photo” instead.",
+        true,
+      );
+      return;
+    }
+    this.compose.add_files(files);
+    this.compose.focus();
+    this.show_status(
+      files.length === 1
+        ? "Shared image attached."
+        : `${files.length} shared images attached.`,
+      false,
+    );
   }
 
   private wire(

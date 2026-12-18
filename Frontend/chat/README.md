@@ -151,6 +151,13 @@ registered at `/chat/sw.js`, so its scope is `/chat/`. The memo worker keeps its
   The file names carry what the image is because browsers cache notification images by URL:
   changing the art under an old name can keep the previous image, or a failed fetch, in place.
   Settings → **Send a test notification** shows both images without waiting for a message.
+- Sharing an image from another app on the phone uses the manifest's `share_target`
+  (`POST /chat/share`, `multipart/form-data`, images only). The page cannot read a POST body, so
+  `public/share-target.js`, imported by the worker, reads the form, stores the images in the
+  `chat-share` Cache and redirects to `/chat/?share=<id>`; `src/share-target.ts` reads and clears
+  them and attaches them to the compose box. Share target entries appear only in an installed
+  PWA (Android Chrome); the manifest may take a while to refresh in an existing installation, or
+  removing and reinstalling the app picks it up at once.
 
 nginx must serve `/chat/manifest.webmanifest` as `application/manifest+json`; the snippet has the
 exact location for it. Without that the app still works, but some browsers will not offer to

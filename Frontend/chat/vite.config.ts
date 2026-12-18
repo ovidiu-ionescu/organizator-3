@@ -88,6 +88,22 @@ export default defineConfig({
             purpose: "maskable",
           },
         ],
+        // Images shared from another app's share sheet on the phone. The POST lands on the
+        // worker's own listener (public/share-target.js), which stores the images and redirects
+        // to /chat/?share=<id>; src/share-target.ts hands them to the compose box.
+        share_target: {
+          action: "/chat/share",
+          method: "POST",
+          enctype: "multipart/form-data",
+          params: {
+            files: [
+              {
+                name: "images",
+                accept: ["image/*"],
+              },
+            ],
+          },
+        },
       },
       workbox: {
         // The shell, its bundle and the markdown renderer: what a page needs offline.
@@ -102,8 +118,10 @@ export default defineConfig({
         skipWaiting: true,
         // One file to deploy beside the app, like the memo worker.
         inlineWorkboxRuntime: true,
-        // Focuses an open chat when a notification is chosen; see public/notification.js.
-        importScripts: ["notification.js"],
+        // Focuses an open chat when a notification is chosen (public/notification.js), and
+        // receives images shared into the chat from the phone's share sheet
+        // (public/share-target.js).
+        importScripts: ["notification.js", "share-target.js"],
         runtimeCaching: [
           {
             // The menu's pictures are outside /chat/ but part of what the page shows. They are

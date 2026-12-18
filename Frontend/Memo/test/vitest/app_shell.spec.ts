@@ -71,12 +71,14 @@ describe("the pages that are the app", () => {
     expect(login_html).to.contain('id="loginStatus"');
   });
 
-  it("should offer the calendar as a destination for a shared event", () => {
+  it("should offer the calendar as a destination for a shared event and the chat for an image", () => {
     // The share sheet is the one door a web app has into another app's "add to calendar": the
     // system's calendar-insert intent belongs to native calendar apps. The action is the page
     // that already exists, so the query parameters land in the calendar itself.
     // A file can only be shared with a multipart POST; the service worker (share-target.js)
-    // is what reads the body and hands it to the calendar.
+    // is what reads the body and hands it to the calendar. The same target accepts images:
+    // the worker stores those in the chat's share cache and redirects to the chat, which
+    // attaches them to the compose box.
     const manifest = JSON.parse(manifest_json) as {share_target?: unknown};
     expect(manifest.share_target).to.deep.equal({
       action: "/calendar",
@@ -86,7 +88,10 @@ describe("the pages that are the app", () => {
         title: "title",
         text: "text",
         url: "url",
-        files: [{name: "ics", accept: ["text/calendar", ".ics", "application/ics"]}],
+        files: [
+          {name: "ics", accept: ["text/calendar", ".ics", "application/ics"]},
+          {name: "images", accept: ["image/*"]},
+        ],
       },
     });
   });

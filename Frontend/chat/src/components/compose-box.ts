@@ -234,6 +234,18 @@ export class ChatCompose extends HTMLElement {
     this.status.classList.toggle("error", error);
   }
 
+  /**
+   * Attach files handed to the compose box from outside it: the ones pasted into the message,
+   * and the images shared into the chat from another app on the phone.
+   */
+  add_files(files: File[]): void {
+    if (files.length === 0) return;
+    this.files = [...this.files, ...files];
+    this.render_files();
+    if (this.preview_visible) this.render_preview();
+    this.update_send_state();
+  }
+
   clear(): void {
     this.selected.clear();
     this.files = [];
@@ -297,12 +309,9 @@ export class ChatCompose extends HTMLElement {
 
     for (const input of [this.file_input, this.camera_input, this.gallery_input]) {
       input.addEventListener("change", () => {
-        this.files = [...this.files, ...Array.from(input.files ?? [])];
         // Clearing lets the same photo be chosen again after removing it.
+        this.add_files(Array.from(input.files ?? []));
         input.value = "";
-        this.render_files();
-        if (this.preview_visible) this.render_preview();
-        this.update_send_state();
       });
     }
   }
@@ -324,10 +333,7 @@ export class ChatCompose extends HTMLElement {
     const images = clipboard_images(clipboard);
     if (images.length > 0) {
       event.preventDefault();
-      this.files = [...this.files, ...images];
-      this.render_files();
-      if (this.preview_visible) this.render_preview();
-      this.update_send_state();
+      this.add_files(images);
       return;
     }
 

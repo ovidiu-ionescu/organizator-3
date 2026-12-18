@@ -1,3 +1,13 @@
+organizator (0.1.75) UNRELEASED; urgency=medium
+
+  * fix for share images
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Fri, 18 Dec 2026 00:10:12 +0100
+organizator (0.1.74) UNRELEASED; urgency=medium
+
+  * implement share images to chat
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Thu, 17 Dec 2026 22:53:53 +0100
 organizator (0.1.73) UNRELEASED; urgency=medium
 
   * display the memo id in the toolbar
