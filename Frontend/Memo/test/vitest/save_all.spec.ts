@@ -192,3 +192,76 @@ describe("Saving everything that is dirty", () => {
     expect(statuses).to.deep.equal(["orange", "green"]);
   });
 });
+
+describe("Deleting a memo with files attached", () => {
+  const calls: Array<{url: string; method: string; body: string}> = [];
+
+  const serve_empty_memo_with_a_file = (id: number) => {
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      const method = init?.method ?? "GET";
+      calls.push({url: target, method, body: String(init?.body ?? "")});
+      if (target.includes(`/organizator/memo/${id}/files`)) {
+        return new Response(
+          JSON.stringify({
+            files: [{id: "11111111-1111-4111-8111-111111111111", filename: "photo.png"}],
+            requester: {id: 1, name: "alice"},
+          }),
+          {headers: {"Content-Type": "application/json"}}
+        );
+      }
+      if (method === "DELETE") {
+        return new Response(null, {status: 204});
+      }
+      if (target.includes(`/organizator/memo/${id}`)) {
+        return new Response(
+          JSON.stringify({
+            memo: {id, title: "a memo", memotext: "", savetime: 100, user: {id: 1, name: "alice"}, access_level: 3},
+            requester: {id: 1, name: "alice"},
+          }),
+          {headers: {"Content-Type": "application/json"}}
+        );
+      }
+      return new Response("no", {status: 404});
+    });
+  };
+
+  afterEach(() => {
+    calls.length = 0;
+    vi.unstubAllGlobals();
+    document.querySelectorAll("dialog").forEach((dialog) => dialog.remove());
+  });
+
+  it("should ask about the files and delete them when told to", async () => {
+    await db.drop_database();
+    await seed(500, "");
+    serve_empty_memo_with_a_file(500);
+
+    const saving = server_comm.save_all();
+    await vi.waitFor(() => expect(document.querySelector("#delete_files_go")).not.to.be.null);
+    expect(document.body.textContent).to.contain("photo.png");
+    (document.querySelector("#delete_files_go") as HTMLButtonElement).click();
+    await saving;
+
+    expect(calls.some((call) => call.method === "DELETE" && call.url.includes("delete_files=true"))).to.be.true;
+    expect(await db.read_memo(500)).to.be.null;
+  });
+
+  it("should keep the files when told to keep them", async () => {
+    await db.drop_database();
+    await seed(501, "");
+    serve_empty_memo_with_a_file(501);
+
+    const saving = server_comm.save_all();
+    await vi.waitFor(() => expect(document.querySelector("#delete_files_go")).not.to.be.null);
+    const keep = Array.from(document.querySelectorAll("dialog button")).find(
+      (button) => button.textContent === "Keep files"
+    ) as HTMLButtonElement | undefined;
+    expect(keep).not.to.be.undefined;
+    keep!.click();
+    await saving;
+
+    expect(calls.some((call) => call.method === "DELETE" && call.url.includes("delete_files=false"))).to.be.true;
+    expect(await db.read_memo(501)).to.be.null;
+  });
+});

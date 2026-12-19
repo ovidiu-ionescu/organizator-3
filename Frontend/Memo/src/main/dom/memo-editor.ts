@@ -19,6 +19,7 @@ import * as memo_processing from "./memo_processing.js";
 import {alignedText, digestMessage} from "./util.js";
 import { promptPassword} from "./password.js";
 import { current_position } from "./location.js";
+import { clipboard_images } from "./clipboard-images.js";
 
 // @ts-ignore
 import {memo_decrypt, memo_encrypt, process_markdown,} from "../pkg/organizator_wasm.js";
@@ -581,9 +582,50 @@ export class MemoEditor extends HTMLElement {
     // React to an edit as it is made, rather than when the memo next reaches the database.
     this.$.source.addEventListener("input", () => this._show_save_colour());
 
-    // pasting links
+    // Upload a file and insert its markdown link where the cursor is. Shared by the file
+    // chooser and pictures pasted into the editor.
+    const upload_and_link = async (file: File): Promise<boolean> => {
+      let filename: Undef<string>;
+      let original_filename: Undef<string>;
+      const memo_id = this._memoId !== undefined && this._memoId > 0 ? this._memoId : undefined;
+      for (let i = 0; i < 3 && !filename; i++) {
+        if (i) {
+          konsole.log(`Attempt ${i + 1} to upload file`);
+        }
+        [filename, original_filename] = await server_comm.upload_file(
+          file,
+          this.$.edit_memogroup.value,
+          memo_id
+        );
+      }
+      if (!filename) {
+        konsole.error(`will not create a link, upload did not succeed`);
+        return false;
+      }
+      // remove leading ! if file type can not be displayed by the browser
+      const fileExtensions = new Set(['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.svg']);
+      const extension = filename.includes('.') ? filename.slice(filename.lastIndexOf('.')).toLowerCase() : '';
+      const prefix = fileExtensions.has(extension) ? '!' : '';
+      const fileLink = `\n${prefix}[${original_filename}](/files/${filename})\n`;
+      return insertText(fileLink);
+    };
+
+    // pasting images attaches them; pasting a bare link turns it into markdown
     this.$.source.addEventListener("paste", (event) => {
-      const text = event.clipboardData?.getData("text/plain");
+      const clipboard = event.clipboardData;
+      if (!clipboard) return;
+      const images = clipboard_images(clipboard);
+      if (images.length > 0) {
+        event.preventDefault();
+        // Uploaded one after the other so the links land in the order they were pasted.
+        void (async () => {
+          for (const image of images) {
+            await upload_and_link(image);
+          }
+        })();
+        return;
+      }
+      const text = clipboard.getData("text/plain");
       if (!text?.startsWith("http://") && !text?.startsWith("https://")) return;
       // Only take the paste over if the link can actually go in: a paste that is swallowed and
       // then not replaced would leave the reader with nothing at all.
@@ -619,27 +661,13 @@ export class MemoEditor extends HTMLElement {
       setTimeout(() => this._uploading = false, 2000);
     });
 
-    this.$.file_upload.addEventListener('change', async (event) => {
-      let filename: Undef<string>;
-      let original_filename: Undef<string>;
-      for(let i = 0; i < 3 && !filename; i++) {
-        if(i) {
-          konsole.log(`Attempt ${i + 1} to upload file`);
-        }
-       [filename, original_filename] = await server_comm.upload_file(this.$.file_upload, this.$.edit_memogroup.value);
-      }
-      if(!filename) {
-        konsole.error(`will not create a link, upload did not succeed`);
-        return;
-      }
-      const editor = this.$.source;
-      // remove leading ! if file type can not be displayed by the browser
-      const fileExtensions = new Set(['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.svg']);
-      const extension = filename.slice(filename.lastIndexOf('.')).toLowerCase();
-      const prefix = fileExtensions.has(extension) ? '!' : '';
-      const fileLink= `\n${prefix}[${original_filename}](/files/${filename})\n`;
-      //editor.value = `${editor.value}\n`;
-      insertText(fileLink);
+    this.$.file_upload.addEventListener('change', async () => {
+      const input = this.$.file_upload;
+      const file = input.files?.[0];
+      if (!file) return;
+      // Clearing lets the same file be chosen again after removing its link.
+      input.value = "";
+      await upload_and_link(file);
     });
 
     // listen to saving events

@@ -1010,11 +1010,12 @@ textarea:focus-visible {
   object-fit: cover;
 }
 
-/* The arrow sits at the bottom right of the message box, where the eye leaves the text. The
-   textarea keeps its own resize handle, so only its width is taken from the row. */
+/* The arrow sits at the top right of the message box, always visible even when the textarea is
+   tall or the page has scrolled; at the bottom it could end up below the fold. The textarea
+   keeps its own resize handle, so only its width is taken from the row. */
 .compose-editor {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 0.5rem;
 }
 

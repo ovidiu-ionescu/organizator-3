@@ -45,6 +45,17 @@ export interface ServerMemoReply {
   requester:    Requester;
 }
 
+/// A file linked to a memo (filestore.memo_id), as the delete confirmation asks about it.
+export interface MemoFile {
+  id:           string;
+  filename:     string | null;
+}
+
+export interface MemoFileListDTO {
+  files:        MemoFile[];
+  requester:    Requester;
+}
+
 export interface MemoTitle {
   id:           number;
   title:        string;

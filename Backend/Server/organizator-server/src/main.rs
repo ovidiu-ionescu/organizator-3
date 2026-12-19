@@ -35,7 +35,7 @@ mod response_utils;
 use crate::db::QueryType::{Search, Select};
 use crate::model::{
     ExplicitPermission, FilePermission, FilestoreFile, FilestoreFileDB, FilestoreResult,
-    FilestoreResultWithRequester, GetWriteMemo, GetWriteMemoWithRequester, Memo,
+    FilestoreResultWithRequester, GetWriteMemo, GetWriteMemoWithRequester, Memo, MemoFile,
     MemoGroupsWithRequester, MemoHistory, MemoTitle, MemoTitleListWithRequester,
     MemoWithHistory, MemoWithRequester, Requester, UploadResponse, UploadResponseWithRequester,
 };
@@ -92,7 +92,8 @@ async fn main() {
         .route_layer(DefaultBodyLimit::max(512 * 1024 * 1024));
 
     let (protected_router, protected_api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
-        .routes(routes!(get_memo))
+        .routes(routes!(get_memo, delete_memo))
+        .routes(routes!(get_memo_files))
         .routes(routes!(get_memo_history))
         .routes(routes!(delete_memo_history))
         .routes(routes!(write_memo))
@@ -193,6 +194,137 @@ async fn get_memo(
         Some(memo) => build_json_response((memo, requester)),
         None => Err(AppError::not_found(format!("memo {memo_id} not found"))),
     }
+}
+
+/// The files linked to a memo, for the question asked when the memo is deleted.
+///
+/// Owner only, like the history: a memo shared with the caller may be readable, but its file
+/// list belongs to the owner. A memo the caller does not own answers the same 404 as one that
+/// does not exist, so ids cannot be probed.
+#[utoipa::path(
+    get,
+    path = "/memo/{id}/files",
+    responses(
+        (status = 200, description = "The files linked to the memo", body = Object),
+        CommonError
+    ),
+    params(
+        ("id" = i32, Path, description = "ID of the memo")
+    ),
+    security(("bearer_auth" = []))
+)]
+async fn get_memo_files(
+    Path(memo_id): Path<i32>,
+    State(_state): State<Arc<AppState>>,
+    Extension(requester): Extension<User>,
+    DbConn(db_client): DbConn,
+) -> HandlerResponse {
+    let (memo, requester): (Option<Memo>, Requester) =
+        db::get_single(&db_client, requester.id(), &[&memo_id]).await?;
+
+    let Some(memo) = memo else {
+        return Err(AppError::not_found(format!("memo {memo_id} not found")));
+    };
+    if memo.user.id != requester.id {
+        return Err(AppError::not_found(format!("memo {memo_id} not found")));
+    }
+
+    let (files, requester): (Vec<MemoFile>, Requester) =
+        db::get_multiple(&db_client, requester.username, &[&memo_id], Select).await?;
+
+    Ok(Json(json!({ "files": files, "requester": requester })).into_response())
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct DeleteMemoQuery {
+    /// Whether the files linked to the memo should be deleted with it. Keeping them is the
+    /// default, because deleting a memo does not have to mean deleting what was attached to it.
+    #[serde(default)]
+    delete_files: bool,
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct DeletedMemoFile {
+    id: Uuid,
+    filename: Option<String>,
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct DeleteMemoOutcome {
+    outcome: String,
+    #[serde(default)]
+    files: Vec<DeletedMemoFile>,
+}
+
+/// Delete a memo, optionally along with the files linked to it.
+///
+/// Only the owner may delete, and the files are removed from disk only after the database has
+/// removed their rows. Without `delete_files=true` the files are kept and unlinked (the
+/// foreign key sets their memo id to NULL); with it, the files still go away with the memo.
+#[utoipa::path(
+    delete,
+    path = "/memo/{id}",
+    responses(
+        (status = 204, description = "The memo was deleted"),
+        (status = 404, description = "No such memo, or not the caller's", body = Object),
+        CommonError
+    ),
+    params(
+        ("id" = i32, Path, description = "ID of the memo to delete"),
+        ("delete_files" = Option<bool>, Query, description = "Also delete the files linked to the memo")
+    ),
+    security(("bearer_auth" = []))
+)]
+async fn delete_memo(
+    State(state): State<Arc<AppState>>,
+    Extension(requester): Extension<User>,
+    DbConn(db_client): DbConn,
+    Path(memo_id): Path<i32>,
+    Query(query): Query<DeleteMemoQuery>,
+) -> HandlerResponse {
+    debug!(
+        "Deleting memo {memo_id}, delete_files={}",
+        query.delete_files
+    );
+
+    let (outcome_json, _requester): (String, Requester) = db::get_json(
+        &db_client,
+        &requester,
+        SQLstr("SELECT memo_delete($1, $2)"),
+        &[&memo_id, &query.delete_files],
+    )
+    .await?;
+    let outcome: DeleteMemoOutcome = serde_json::from_str(&outcome_json)?;
+
+    if outcome.outcome != "deleted" {
+        return Err(AppError::not_found(format!("memo {memo_id} not found")));
+    }
+
+    // The rows are gone, committed; the files on disk follow. A file that is already missing
+    // is not an error, and a failure to remove one is logged: the memo and its records are
+    // gone, and an orphaned file is what the admin filestore diagnostics reports.
+    for file in outcome.files {
+        let extension = StdPath::new(file.filename.as_deref().unwrap_or(""))
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("");
+        let saved_as = if extension.is_empty() {
+            file.id.to_string()
+        } else {
+            format!("{}.{}", file.id, extension)
+        };
+        let path = StdPath::new(&state.settings.file_storage.path).join(&saved_as);
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => debug!("Removed file {} of memo {memo_id}", path.display()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => info!(
+                "Could not remove file {} of deleted memo {memo_id}: {err}",
+                path.display()
+            ),
+        }
+    }
+
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// A memo and every version of it, for the memo's owner.
@@ -2159,6 +2291,7 @@ pub async fn upload_handler(
     mut multipart: Multipart,
 ) -> HandlerResponse {
     let mut memo_group_id: Option<i32> = None;
+    let mut memo_id: Option<i32> = None;
     let mut file_data: Option<(String, Uuid, String, String)> = None; // (original_name, saved_as, path)
 
     let upload_dir = &state.settings.file_storage.path;
@@ -2182,6 +2315,15 @@ pub async fn upload_handler(
 
             if !text.trim().is_empty() {
                 memo_group_id = text.trim().parse::<i32>().ok();
+            }
+        } else if name == "memo_id" {
+            let text = field
+                .text()
+                .await
+                .map_err(|err| AppError::from(format!("Invalid text field: {err}")))?;
+
+            if !text.trim().is_empty() {
+                memo_id = text.trim().parse::<i32>().ok();
             }
         } else if field.file_name().is_some() {
             let original_name = field.file_name().unwrap().to_string();
@@ -2237,6 +2379,7 @@ pub async fn upload_handler(
             &original_filename,
             &memo_group_id,
             &millis_since_epoch(),
+            &memo_id,
         ],
     )
     .await?;

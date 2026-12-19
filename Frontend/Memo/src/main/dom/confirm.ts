@@ -135,3 +135,98 @@ export const ask_confirmation = async (confirmation: Confirmation): Promise<bool
     dialog.showModal();
   });
 };
+
+/// What the reader wants done with the files of a memo they are deleting.
+export interface DeleteFilesQuestion {
+  memo_id: number;
+  title: string;
+  /// The names to show, one per file; the count is the files.length.
+  files: readonly string[];
+}
+
+/**
+ * Ask whether the files linked to a memo should be deleted along with it.
+ *
+ * There is no Cancel here: the reader has already emptied the memo and asked for it to be saved,
+ * which is what deletes it. The question is only about the files, and the safe answer — keep
+ * them — is also what Escape and the dialog's own close leave behind. Answers true only for the
+ * explicit "Delete files too".
+ */
+export const ask_delete_files = async (question: DeleteFilesQuestion): Promise<boolean> => {
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.style.cssText = `
+      padding: 24px; border: none; border-radius: 12px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.2); max-width: 420px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background-color: #383838; color: white;
+    `;
+
+    const style = document.createElement("style");
+    style.textContent = `
+      dialog::backdrop { background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(2px); }
+      #delete_files_question { font-size: 1.1rem; }
+      #delete_files_detail { margin-top: 12px; white-space: pre-line; color: #f1c40f; }
+      #delete_files_detail .delete-files-note { color: #cccccc; }
+      .btn-group { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+      .btn { background: none; border: 1px solid #888; border-radius: 6px; padding: 6px 12px;
+             color: white; font-size: 1rem; cursor: pointer; }
+      #delete_files_go { border-color: #e74c3c; color: #e74c3c; }
+    `;
+    document.head.appendChild(style);
+
+    const form = document.createElement("form");
+    form.method = "dialog";
+    form.autocomplete = "off";
+
+    const title = question.title.trim() === "" ? `Memo ${question.memo_id}` : question.title.trim();
+    const question_el = document.createElement("div");
+    question_el.id = "delete_files_question";
+    question_el.textContent =
+      question.files.length === 1
+        ? `Delete the file attached to “${title}” too?`
+        : `Delete the ${question.files.length} files attached to “${title}” too?`;
+
+    const detail = document.createElement("div");
+    detail.id = "delete_files_detail";
+    // File names are data, not messages: set as text, never as markup.
+    const names = document.createElement("div");
+    names.textContent = question.files.join("\n");
+    const note = document.createElement("div");
+    note.className = "delete-files-note";
+    note.textContent =
+      "\n“Keep files” leaves them on the server. “Delete files too” removes them from the " +
+      "server together with the memo.";
+    detail.append(names, note);
+
+    const buttons = document.createElement("div");
+    buttons.className = "btn-group";
+
+    const keep = document.createElement("button");
+    keep.type = "submit";
+    keep.value = "keep";
+    keep.className = "btn";
+    keep.textContent = "Keep files";
+
+    const remove = document.createElement("button");
+    remove.type = "submit";
+    remove.value = "delete";
+    remove.id = "delete_files_go";
+    remove.className = "btn";
+    remove.textContent = "Delete files too";
+
+    buttons.append(keep, remove);
+    form.append(question_el, detail, buttons);
+    dialog.appendChild(form);
+    document.body.appendChild(dialog);
+
+    dialog.addEventListener("close", () => {
+      const answer = dialog.returnValue === "delete";
+      dialog.remove();
+      style.remove();
+      resolve(answer);
+    });
+
+    dialog.showModal();
+  });
+};

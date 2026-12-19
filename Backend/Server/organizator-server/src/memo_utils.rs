@@ -4,8 +4,11 @@ use uuid::Uuid;
 
 // Compiles the Regex only once on first access
 static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
+    // The file links are `/files/<uuid>` or `/files/<uuid>.<ext>`. Matching the route rather
+    // than "some UUID followed by a dot" also picks up a file uploaded without an extension
+    // (which has no dot to anchor on) and ignores UUIDs written anywhere else in the memo.
     Regex::new(
-        r"(?<uuid>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.",
+        r"/files/(?<uuid>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})",
     )
     .unwrap()
 });
@@ -61,5 +64,17 @@ mod tests {
         let memo_body = "This is a test string without any UUIDs.";
         let uuids = extract_uuids(memo_body);
         assert_eq!(uuids.len(), 0);
+    }
+
+    #[test]
+    fn test_extract_uuids_matches_extensionless_file_links_only() {
+        let memo_body = "![no extension](/files/678aaa4c-be65-40cf-a53d-0d7aec4b380f)\n\
+            some other id 678aaa4c-be65-40cf-a53d-0d7aec4b380f. in prose";
+        let uuids = extract_uuids(memo_body);
+        assert_eq!(uuids.len(), 1);
+        assert_eq!(
+            uuids[0],
+            Uuid::parse_str("678aaa4c-be65-40cf-a53d-0d7aec4b380f").unwrap()
+        );
     }
 }

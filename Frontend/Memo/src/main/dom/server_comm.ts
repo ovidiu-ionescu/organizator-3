@@ -10,6 +10,7 @@ import {
   FileStoreDiagnostics,
   IdName,
   Memo,
+  MemoFile,
   MemoGroups,
   MemoHistoryReply,
   MemoStats,
@@ -23,6 +24,7 @@ import {
 import * as events from "./events.js";
 import * as memo_processing from "./memo_processing.js";
 import {MemoEditor} from "./memo-editor.js";
+import {ask_delete_files} from "./confirm.js";
 import {wasm_ready} from "./wasm.js";
 import {HttpError, UnauthenticatedError, describe_failure, server_reason} from "./http.js";
 
@@ -118,10 +120,11 @@ export const save_all = async () => {
     }
 
     const id = memo.id;
+    let server_memo_reply: ServerMemoReply | undefined;
     try {
       if (memo.id > -1) {
         // this is an existing memo, might have changed on the server since we got it
-        const server_memo_reply = await read_memo(id);
+        server_memo_reply = await read_memo(id);
         const server_memo = server_memo_reply.memo;
         if (!server_memo && !memo.local.text) {
           konsole.log(
@@ -162,6 +165,32 @@ export const save_all = async () => {
         if (!memo.local.text) {
           konsole.log(`New memo ${memo.id} has no content, delete it`);
           await db.delete_memo(memo.id);
+          continue;
+        }
+      }
+
+      // An empty memo is how the editor asks for a memo to be deleted. When the server holds
+      // it and files are linked to it, ask whether the files should go too, and use the delete
+      // endpoint so the answer reaches the server with the deletion. Without files the empty
+      // write below deletes it just as it always has.
+      if (
+        memo.id > -1 &&
+        server_memo_reply?.memo &&
+        memo_processing.canonical_memo_text(memo.local.text) === ""
+      ) {
+        const owner = server_memo_reply.requester.id === server_memo_reply.memo.user.id;
+        if (owner) {
+          const files = await read_memo_files(id);
+          let delete_files = false;
+          if (files.length > 0) {
+            delete_files = await ask_delete_files({
+              memo_id: id,
+              title: server_memo_reply.memo.title ?? "",
+              files: files.map((file) => file.filename ?? "(unnamed file)"),
+            });
+          }
+          await delete_memo_from_server(id, delete_files);
+          await db.delete_memo(id);
           continue;
         }
       }
@@ -491,9 +520,70 @@ export const get_explicit_permission = async (memogroup_id: number): Promise<Und
   }
 }
 
-export const upload_file = async (file_input: HTMLInputElement, memogroup_id: string): Promise<[Undef<string>, Undef<string>]> => {
+/**
+ * The files linked to a memo, read before the delete confirmation asks about them.
+ *
+ * A memo that has gone (or is not the caller's to delete) answers 404; that is an empty list
+ * here, because there is nothing to ask about and the empty write still removes the memo.
+ */
+export const read_memo_files = async (memo_id: number): Promise<MemoFile[]> => {
+  const server_response = await fetch(
+    `/organizator/memo/${memo_id}/files?request.preventCache=${+new Date()}`,
+    get_options
+  );
+  if (server_response.status === 200) {
+    const json: { files?: MemoFile[] } = await server_response.json();
+    return Array.isArray(json.files) ? json.files : [];
+  }
+  if (server_response.status === 401) {
+    throw new UnauthenticatedError(`No session while listing the files of memo ${memo_id}`);
+  }
+  if (server_response.status === 404) return [];
+  konsole.error(
+    "Failed to list the files of memo",
+    memo_id,
+    server_response.status
+  );
+  throw new HttpError(
+    server_response.status,
+    `Failed to list the files of memo ${memo_id}`
+  );
+};
+
+/**
+ * Delete a memo on the server, optionally along with the files linked to it. The server
+ * answers 204 and no body.
+ */
+export const delete_memo_from_server = async (
+  memo_id: number,
+  delete_files: boolean
+): Promise<void> => {
+  const server_response = await fetch(
+    `/organizator/memo/${memo_id}?delete_files=${delete_files ? "true" : "false"}`,
+    { ...get_options, method: "DELETE" }
+  );
+  if (server_response.status === 204) return;
+  if (server_response.status === 401) {
+    throw new UnauthenticatedError(`No session while deleting memo ${memo_id}`);
+  }
+  konsole.error(
+    "Failed to delete memo on server",
+    memo_id,
+    server_response.status
+  );
+  const reason = await server_reason(server_response);
+  throw new HttpError(
+    server_response.status,
+    reason ?? `Failed to delete memo ${memo_id}`
+  );
+};
+
+export const upload_file = async (
+  file: File,
+  memogroup_id: string,
+  memo_id?: number
+): Promise<[Undef<string>, Undef<string>]> => {
   const formData = new FormData();
-  const file = file_input.files?.[0]
   if (!file) {
     konsole.error(`nothing to upload`);
     return [undefined, undefined];
@@ -501,6 +591,11 @@ export const upload_file = async (file_input: HTMLInputElement, memogroup_id: st
   konsole.log(`uploading ${file.name}`);
   if (memogroup_id) {
     formData.append('memo_group_id', `${memogroup_id}`);
+  }
+  // Only an existing memo has an id the server knows; a new one is linked from the file link
+  // in its text when memo_write saves it.
+  if (memo_id !== undefined && memo_id > 0) {
+    formData.append('memo_id', `${memo_id}`);
   }
   formData.append('myFile', file);
   formData.append('end_parameter', '2');

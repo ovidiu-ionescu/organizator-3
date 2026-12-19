@@ -344,6 +344,9 @@ pub struct FilestoreFileDB {
     pub filename: String,
     pub memo_group_id: Option<i32>,
     pub uploaded_on: i64,
+    /// The memo the file was uploaded into, or null once that memo has been deleted (or the
+    /// file is not linked to one).
+    pub memo_id: Option<i32>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -375,6 +378,7 @@ impl From<Row> for FilestoreFileDB {
             filename: row.get("filename"),
             memo_group_id: row.get("memo_group_id"),
             uploaded_on: row.get("uploaded_on"),
+            memo_id: row.get("memo_id"),
         }
     }
 }
@@ -382,6 +386,28 @@ impl From<Row> for FilestoreFileDB {
 impl DBPersistence for FilestoreFileDB {
     fn query() -> &'static str {
         include_str!("sql/admin/filestore.sql")
+    }
+}
+
+/// One file linked to a memo, for the delete confirmation.
+#[derive(Serialize, ToSchema)]
+pub struct MemoFile {
+    pub id: Uuid,
+    pub filename: Option<String>,
+}
+
+impl From<Row> for MemoFile {
+    fn from(row: Row) -> Self {
+        Self {
+            id: row.get("id"),
+            filename: row.get("filename"),
+        }
+    }
+}
+
+impl DBPersistence for MemoFile {
+    fn query() -> &'static str {
+        include_str!("sql/memo_files.sql")
     }
 }
 
