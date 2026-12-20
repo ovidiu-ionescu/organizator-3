@@ -10,6 +10,8 @@ export interface Account {
   name: string;
   isAdmin: boolean;
   roles: Role[];
+  email?: string | null;
+  emailVerified?: boolean;
 }
 
 /**
@@ -37,6 +39,12 @@ export class Session {
 
   /** What the signed-in user has access to, empty until the server has answered. */
   roles = computed<Role[]>(() => this.account()?.roles ?? []);
+
+  /** The recovery email address on the signed-in account, if one is set. */
+  email = computed(() => this.account()?.email ?? null);
+
+  /** Whether that address has been verified. */
+  emailVerified = computed(() => this.account()?.emailVerified ?? false);
 
   private pending?: Observable<Account | null>;
 

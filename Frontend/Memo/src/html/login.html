@@ -177,6 +177,16 @@
         }
 
         /* Always in the page, and always a line tall, so an answer does not move the button. */
+        #forgotLink {
+            text-align: center;
+            margin: 0.8em 0 0 0;
+            font-size: 14px;
+        }
+
+        #forgotLink a {
+            color: #445878;
+        }
+
         #loginStatus {
             min-height: 1.25em;
             margin: 0.9em 0 0 0;
@@ -392,6 +402,7 @@
     </div>
     <button id="submit" onclick="login()">Login</button>
     <p id="loginStatus" role="status" aria-live="polite"></p>
+    <p id="forgotLink"><a href="/reset.html">Forgot password?</a></p>
 
   </div>
 

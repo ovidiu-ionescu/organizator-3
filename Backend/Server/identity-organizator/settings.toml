@@ -1,6 +1,8 @@
 api_ip = "127.0.0.1:8080"
 metrics_ip = "127.0.0.1:9091"
 swagger_path = "/"
+# The origin used in links sent by email (password reset, email verification). No trailing slash.
+public_url = "https://organizator.ro"
 
 [postgres]
 host = "orgdb.lab"
@@ -17,3 +19,11 @@ long_session_expiry_grace_period = 345600
 # The ordinary session: one hour, with twenty minutes in which a refresh is allowed.
 session_expiry = 3600
 session_expiry_grace_period = 1200
+
+[email]
+# Transactional email for password recovery and email verification. Plain SMTP to a relay on the
+# same host; see lib-axum-organizator/src/email.rs for what it is (and is not).
+enabled = true
+smtp_host = "10.0.0.3"
+smtp_port = 2525
+from_address = "no-reply@organizator.ro"

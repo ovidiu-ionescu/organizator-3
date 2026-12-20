@@ -24,6 +24,28 @@ pub struct FileStorage {
     pub path: String,
 }
 
+/// Email delivery through an SMTP relay. The same settings the chat service uses for its
+/// notifications: plain SMTP to a relay on the same host, no TLS or AUTH. See email.rs.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct EmailSettings {
+    pub enabled: bool,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub from_address: String,
+}
+
+impl Default for EmailSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            smtp_host: "127.0.0.1".to_string(),
+            smtp_port: 25,
+            from_address: "no-reply@organizator.ro".to_string(),
+        }
+    }
+}
+
 /// This will be inside the AppState
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -35,6 +57,10 @@ pub struct Settings {
     pub security: SecurityConfig,
     pub file_storage: FileStorage,
     pub swagger_path: String,
+    /// The origin the browser-facing links in emails point at (no trailing slash).
+    pub public_url: String,
+    /// Where transactional email (password reset, email verification) is sent through.
+    pub email: EmailSettings,
 }
 
 #[must_use]
@@ -79,6 +105,8 @@ impl Default for Settings {
                 path: "/tmp".to_string(),
             },
             swagger_path: "/swagger-ui".to_string(),
+            public_url: "https://organizator.ro".to_string(),
+            email: EmailSettings::default(),
         }
     }
 }

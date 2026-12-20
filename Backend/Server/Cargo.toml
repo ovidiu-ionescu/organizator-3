@@ -35,6 +35,7 @@ regex = "1"
 reqwest = { version = "0.13.4", features = ["json"] }
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.10.9"
 thiserror = "2.0.19"
 tokio-postgres = { version = "0.7.18", features = [ "with-uuid-1" ] }
 tokio = { version = "1.53.0", features = ["full"] }

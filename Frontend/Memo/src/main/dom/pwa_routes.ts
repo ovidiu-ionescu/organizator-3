@@ -33,7 +33,7 @@ export const PWA_NAVIGATION_DENYLIST: RegExp[] = [
   /^\/files\//,
   /^\/file_auth/,
   // The other pages of the site: they are about the server, and none of them is the app.
-  /^\/(login|logout|password)\.html/,
+  /^\/(login|logout|password|reset)\.html/,
   // Nothing here is the app either. Serving memo.html at / would leave every section on screen
   // and the router with no route to activate.
   /^\/$/,

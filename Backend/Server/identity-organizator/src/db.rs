@@ -1,7 +1,6 @@
-use deadpool_postgres::Client;
+use deadpool_postgres::{Client, Object};
 use lib_axum_organizator::typedef::{GenericError, SQLstr};
 use serde::Serialize;
-use tokio::try_join;
 use tokio_postgres::{Row, types::ToSql};
 use tracing::debug;
 use utoipa::ToSchema;
@@ -23,51 +22,115 @@ impl From<Row> for Login {
     }
 }
 
+/// The account fields the recovery flows need beyond the password hash.
+#[derive(Debug)]
+pub struct UserAccount {
+    pub id: i32,
+    pub email: Option<String>,
+    pub email_verified: bool,
+}
+
+impl From<Row> for UserAccount {
+    fn from(row: Row) -> Self {
+        UserAccount {
+            id: row.get("id"),
+            email: row.get("email"),
+            email_verified: row.get("email_verified"),
+        }
+    }
+}
+
+pub async fn fetch_user_account(
+    client: &Client,
+    username: &str,
+) -> Result<Option<UserAccount>, tokio_postgres::Error> {
+    let stmt = client
+        .prepare_cached(include_str!("sql/get_user_account.sql"))
+        .await?;
+    Ok(client
+        .query_opt(&stmt, &[&username])
+        .await?
+        .map(UserAccount::from))
+}
+
+/// Find the account a forgot-password request names, by username or by email address. Username
+/// is tried first if the same string could be both; the address comparison is case-insensitive.
+pub async fn find_user_for_reset(
+    client: &Client,
+    identifier: &str,
+) -> Result<Option<UserAccount>, tokio_postgres::Error> {
+    let lowered = identifier.to_lowercase();
+    let stmt = client
+        .prepare_cached(include_str!("sql/find_user_for_reset.sql"))
+        .await?;
+    Ok(client
+        .query_opt(&stmt, &[&identifier, &lowered])
+        .await?
+        .map(UserAccount::from))
+}
+
+pub enum TokenIssued {
+    Issued,
+    /// A token of this purpose was created less than the cooldown ago; nothing was changed or
+    /// sent, and the existing token remains valid.
+    Cooldown,
+}
+
+/// Advisory-lock namespace for token issuance, so simultaneous requests for one account are
+/// serialized while requests for different accounts do not wait on each other.
+const TOKEN_ISSUE_LOCK_NAMESPACE: i32 = 0x5057_5253;
+
+/// Replace the account's token of one purpose with a freshly generated one, unless one was
+/// issued within the cooldown. Returns whether a new token was stored; the caller sends the
+/// email only in that case.
+pub async fn issue_account_token(
+    client: &mut Object,
+    user_id: i32,
+    purpose: &str,
+    email: Option<&str>,
+    token_hash: &[u8],
+    ttl_seconds: i64,
+    cooldown_seconds: i64,
+) -> Result<TokenIssued, tokio_postgres::Error> {
+    let tx = client.transaction().await?;
+    tx.query_one(
+        "SELECT pg_advisory_xact_lock($1::integer, $2::integer)",
+        &[&TOKEN_ISSUE_LOCK_NAMESPACE, &user_id],
+    )
+    .await?;
+
+    let recent: bool = tx
+        .query_one(
+            include_str!("sql/recent_token.sql"),
+            &[&user_id, &purpose, &cooldown_seconds],
+        )
+        .await?
+        .get("recent");
+    if recent {
+        tx.rollback().await?;
+        return Ok(TokenIssued::Cooldown);
+    }
+
+    tx.execute(include_str!("sql/delete_expired_tokens.sql"), &[])
+        .await?;
+    tx.execute(
+        include_str!("sql/delete_user_tokens_purpose.sql"),
+        &[&user_id, &purpose],
+    )
+    .await?;
+    tx.execute(
+        include_str!("sql/insert_account_token.sql"),
+        &[&token_hash, &user_id, &purpose, &email, &ttl_seconds],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(TokenIssued::Issued)
+}
+
 pub async fn fetch_login(client: &Client, username: &str) -> Result<Login, GenericError> {
     let stmt = client.prepare_cached(include_str!("sql/login.sql")).await?;
     let row = client.query_one(&stmt, &[&username]).await?;
     Ok(Login::from(row))
-}
-
-pub async fn update_password(
-    client: &Client,
-    requester: &str,
-    username: &str,
-    password_hash: &str,
-) -> Result<(), GenericError> {
-    debug!("Updating password for user 「{username}」, requester is 「{requester}」");
-    let begin_statement = client.prepare_cached("BEGIN").await?;
-    let begin_future = client.execute(&begin_statement, &[]);
-
-    let set_requester = client
-        .prepare_cached(include_str!("sql/set_requester.sql"))
-        .await?;
-
-    let stmt = client
-        .prepare_cached(include_str!("sql/update_password.sql"))
-        .await?;
-
-    let set_requester_params: &[&(dyn ToSql + Sync)] = &[&requester];
-    let set_requester_future = client.query_one(&set_requester, set_requester_params);
-    let stmt_params: &[&(dyn ToSql + Sync)] = &[&password_hash, &username];
-    let stmt_future = client.execute(&stmt, stmt_params);
-
-    let commit_statement = client.prepare_cached("COMMIT").await?;
-    let commit_future = client.execute(&commit_statement, &[]);
-
-    let (_b, u, rows, _c) = try_join!(
-        begin_future,
-        set_requester_future,
-        stmt_future,
-        commit_future
-    )?;
-    let user_id = u.get::<_, i32>(0);
-    debug!("Requester user id {user_id}");
-    if rows != 1 {
-        return Err(format!("Wrong number of database rows affected {rows}").into());
-    }
-
-    Ok(())
 }
 
 pub async fn get_json_query(

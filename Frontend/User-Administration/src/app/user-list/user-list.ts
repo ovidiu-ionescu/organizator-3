@@ -20,6 +20,8 @@ export interface User {
   id: number;
   name: string;
   roles: Role[];
+  email?: string | null;
+  emailVerified?: boolean;
 }
 
 /** Body of the PUT: one entry per user whose roles differ from the stored ones. */
@@ -35,6 +37,11 @@ interface Status {
 
 /** A message about one user's password, so it carries the row it has to be shown on. */
 interface PasswordStatus extends Status {
+  userId: number;
+}
+
+/** A message about one user's recovery email, shown on that user's row too. */
+interface EmailStatus extends Status {
   userId: number;
 }
 
@@ -59,6 +66,11 @@ export class UserList {
   status = signal<Status | null>(null);
   /** The result of a password change, shown next to the user it was made for. */
   passwordStatus = signal<PasswordStatus | null>(null);
+  /** The result of an email change, shown next to the user it was made for. */
+  emailStatus = signal<EmailStatus | null>(null);
+  /** The user whose email form is open, or null when none is. */
+  emailUserId = signal<number | null>(null);
+  emailSaving = signal(false);
 
   private usersBeforeEdit: User[] = [];
 
@@ -170,7 +182,15 @@ export class UserList {
    */
   private selfUser = computed<User | null>(() => {
     const name = this.session.name();
-    return name === null ? null : { id: SELF_ROW_ID, name, roles: this.session.roles() };
+    return name === null
+      ? null
+      : {
+          id: SELF_ROW_ID,
+          name,
+          roles: this.session.roles(),
+          email: this.session.email(),
+          emailVerified: this.session.emailVerified(),
+        };
   });
 
   /** What the list shows: every user an admin may see, or only the visitor's own row. */
@@ -236,6 +256,8 @@ export class UserList {
     this.editing.set(true);
     this.closePasswordForm();
     this.passwordStatus.set(null); // the editor replaces the row the message was shown on
+    this.closeEmailForm();
+    this.emailStatus.set(null);
     this.fetchRoles();
   }
 
@@ -248,6 +270,8 @@ export class UserList {
   startAddingUser() {
     this.closePasswordForm();
     this.passwordStatus.set(null);
+    this.closeEmailForm();
+    this.emailStatus.set(null);
     this.status.set(null);
     this.addUserStatus.set(null);
     this.selectedRoleIds.set(new Set());
@@ -285,6 +309,7 @@ export class UserList {
   createUser(
     usernameField: HTMLInputElement,
     passwordField: HTMLInputElement,
+    emailField: HTMLInputElement,
     event: Event
   ) {
     // A plain (submit) binding does not stop the native submission, which would put the password
@@ -294,12 +319,19 @@ export class UserList {
 
     const username = usernameField.value;
     const password = passwordField.value;
+    const email = emailField.value.trim();
     if (username.trim() === '' || password === '') {
       this.addUserStatus.set({ text: 'Enter a username and a password.', error: true });
       return;
     }
 
     const roleIds = [...this.selectedRoleIds()].sort((a, b) => a - b);
+    const payload: { username: string; password: string; roleIds: number[]; email?: string } = {
+      username,
+      password,
+      roleIds,
+    };
+    if (email !== '') payload.email = email;
     this.addUserSaving.set(true);
     this.addUserStatus.set(null);
 
@@ -308,7 +340,7 @@ export class UserList {
     // success — the list is reloaded so the new row comes from the same source as the others.
     this.http.post(
       '/organizator/user-roles',
-      { username, password, roleIds },
+      payload,
       { withCredentials: true, responseType: 'text' }
     ).subscribe({
       next: () => {
@@ -353,6 +385,8 @@ export class UserList {
 
   openPasswordForm(user: User) {
     this.showNewPassword.set(false); // never open on cleartext left over from another user
+    this.emailUserId.set(null);
+    this.emailStatus.set(null);
     this.passwordUserId.set(user.id);
     this.passwordStatus.set(null); // the last result gives way to the attempt being made now
   }
@@ -458,6 +492,85 @@ export class UserList {
             error: true
           });
         }
+      }
+    });
+  }
+
+  openEmailForm(user: User) {
+    this.closePasswordForm();
+    this.passwordStatus.set(null);
+    this.emailUserId.set(user.id);
+    this.emailStatus.set(null);
+  }
+
+  closeEmailForm(emailField?: HTMLInputElement, currentPasswordField?: HTMLInputElement) {
+    if (emailField) emailField.value = '';
+    if (currentPasswordField) currentPasswordField.value = '';
+    this.emailUserId.set(null);
+  }
+
+  submitEmail(
+    user: User,
+    emailField: HTMLInputElement,
+    currentPasswordField: HTMLInputElement,
+    event: Event
+  ) {
+    event.preventDefault();
+    if (this.emailSaving()) return;
+
+    const email = emailField.value.trim();
+    const currentPassword = currentPasswordField.value;
+    if (email === '' || currentPassword === '') {
+      this.emailStatus.set({
+        userId: user.id,
+        text: 'Enter an email address and your own password.',
+        error: true,
+      });
+      return;
+    }
+
+    const body = new HttpParams()
+      .set('username', user.name)
+      .set('old_password', currentPassword)
+      .set('email', email);
+
+    this.emailSaving.set(true);
+    this.emailStatus.set(null);
+
+    this.http.post('/organizator/password', body, {
+      withCredentials: true,
+      responseType: 'text',
+    }).subscribe({
+      next: (response) => {
+        this.emailSaving.set(false);
+        this.closeEmailForm(emailField, currentPasswordField);
+        const said = typeof response === 'string' ? response.trim() : '';
+        this.emailStatus.set({
+          userId: user.id,
+          text: said || `Verification email sent to ${email}.`,
+          error: false,
+        });
+        if (this.isAdmin()) this.fetchUsers();
+      },
+      error: (err: HttpErrorResponse) => {
+        this.emailSaving.set(false);
+        console.error('Failed to change the email:', err.status);
+        currentPasswordField.value = '';
+
+        if (err.status === 401) return;
+
+        const backend = typeof err.error === 'string' ? err.error.trim() : '';
+        let text = 'Failed to change the email.';
+        if (err.status === 400) {
+          text = 'Your own password is incorrect.';
+        } else if (err.status === 403) {
+          text = `You are not allowed to change the email for ${user.name}.`;
+        } else if (err.status === 409) {
+          text = backend || 'That email address is already in use.';
+        } else if (err.status === 422) {
+          text = backend || 'That email address is not valid.';
+        }
+        this.emailStatus.set({ userId: user.id, text, error: true });
       }
     });
   }

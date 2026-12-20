@@ -41,6 +41,19 @@ mark.highlight {
   outline-offset: 2px;
 }
 
+/* The recovery address beside the name: secondary information, like the action below it. */
+.user-email {
+  display: block;
+  margin-top: 0.125rem;
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+
+/* Two secondary actions on the same row, each as narrow as its own words. */
+.email-trigger {
+  margin-top: 0.125rem;
+}
+
 .toolbar {
   display: flex;
   align-items: center;

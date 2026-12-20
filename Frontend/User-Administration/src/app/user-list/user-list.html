@@ -18,7 +18,7 @@
   @if (addingUser()) {
     <form
       class="add-user-form"
-      (submit)="createUser(newUserName, newUserPassword, $event)"
+      (submit)="createUser(newUserName, newUserPassword, newUserEmail, $event)"
       aria-labelledby="add-user-heading"
     >
       <h3 id="add-user-heading">Add user</h3>
@@ -35,6 +35,18 @@
           autocapitalize="none"
           spellcheck="false"
           required
+        />
+      </div>
+
+      <div class="add-user-row">
+        <label for="new-user-email">Email (optional)</label>
+        <input
+          #newUserEmail
+          id="new-user-email"
+          name="email"
+          class="field"
+          type="email"
+          autocomplete="off"
         />
       </div>
 
@@ -106,6 +118,9 @@
     @for (user of visibleUsers(); track user.id) {
       <li>
         <strong [innerHTML] = "user.name | highlight: filterTerm()"></strong>
+        @if (user.email) {
+          <span class="user-email">{{ user.email }}{{ user.emailVerified ? '' : ' (unverified)' }}</span>
+        }
         @if (editing()) {
           <ul class="chips">
             @for (role of user.roles; track role.id) {
@@ -227,10 +242,82 @@
             </button>
           }
 
+          @if (emailUserId() === user.id) {
+            <form
+              class="password-form email-form"
+              [id]="'email-form-' + user.id"
+              (submit)="submitEmail(user, emailField, emailCurrentPassword, $event)"
+            >
+              <div class="password-row">
+                <label [for]="'email-' + user.id">Email</label>
+                <input
+                  #emailField
+                  class="field"
+                  [id]="'email-' + user.id"
+                  name="email"
+                  type="email"
+                  autocomplete="email"
+                  [value]="user.email ?? ''"
+                  required
+                />
+              </div>
+
+              <div class="password-row">
+                <label [for]="'email-current-password-' + user.id">Your password</label>
+                <input
+                  #emailCurrentPassword
+                  class="field"
+                  [id]="'email-current-password-' + user.id"
+                  name="old_password"
+                  type="password"
+                  autocomplete="current-password"
+                  required
+                />
+              </div>
+
+              <div class="password-actions">
+                <button type="submit" class="btn btn-primary" [disabled]="emailSaving()">
+                  {{ emailSaving() ? 'Saving…' : 'Send verification' }}
+                </button>
+                <button
+                  type="button"
+                  class="btn"
+                  (click)="closeEmailForm(emailField, emailCurrentPassword)"
+                  [disabled]="emailSaving()"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          } @else {
+            <button
+              #changeEmailButton
+              type="button"
+              class="password-trigger email-trigger"
+              [id]="'change-email-' + user.id"
+              (click)="openEmailForm(user)"
+            >
+              Change email<span class="visually-hidden"> for {{ user.name }}</span>
+            </button>
+          }
+
           @if (passwordStatus(); as message) {
             @if (message.userId === user.id) {
               <p
                 class="status password-status"
+                [class.error]="message.error"
+                role="status"
+                aria-live="polite"
+              >
+                {{ message.text }}
+              </p>
+            }
+          }
+
+          @if (emailStatus(); as message) {
+            @if (message.userId === user.id) {
+              <p
+                class="status email-status"
                 [class.error]="message.error"
                 role="status"
                 aria-live="polite"

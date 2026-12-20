@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="utf-8">
+    <title>Organizator Password Reset</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- The reset/verification token is carried in the fragment and is never meant to be sent
+         as a referrer to any other site. This page loads nothing from another origin either. -->
+    <meta name="referrer" content="no-referrer">
+
+    <style type="text/css">
+        body {
+            font-family: Sans-Serif;
+            background: white;
+            color: #445878;
+            margin: 0;
+            padding-top: 0;
+        }
+
+        header {
+            background: #445878;
+            color: #EEEFF7;
+            width: 10cm;
+            max-width: calc(100% - 1em);
+            margin-left: auto;
+            margin-right: auto;
+            margin-top: 0;
+            border: 0;
+            padding: 0.3em;
+        }
+
+        h1 {
+            font-size: larger;
+            text-align: center;
+            margin-top: 0;
+        }
+
+        h2 {
+            font-size: normal;
+            text-align: center;
+            margin-bottom: 0;
+        }
+
+        #resetForm {
+            width: 10cm;
+            max-width: calc(100% - 2em);
+            margin-left: auto;
+            margin-right: auto;
+            padding: 0 1em;
+            box-sizing: border-box;
+        }
+
+        .field-row {
+            margin-top: 24px;
+        }
+
+        label {
+            display: block;
+            color: gray;
+            font-size: 14px;
+            line-height: 20px;
+        }
+
+        input {
+            font-size: 16px;
+            width: 100%;
+            margin: 0;
+            padding: .4em;
+            box-sizing: border-box;
+            color: #1C1D21;
+            border: 1px solid #aab;
+            border-radius: 3px;
+        }
+
+        input:-webkit-autofill,
+        input:-webkit-autofill:hover,
+        input:-webkit-autofill:focus,
+        input:-webkit-autofill:active {
+            transition: background-color 5000s ease-in-out 0s;
+            -webkit-box-shadow: 0 0 0 1000px #fff inset;
+            box-shadow: 0 0 0 1000px #fff inset;
+        }
+
+        button {
+            box-shadow: 0 2px 2px 0 rgba(0, 0, 0, 0.14), 0 1px 5px 0 rgba(0, 0, 0, 0.12), 0 1px 1px -2px rgba(0, 0, 0, 0.2);
+            font-size: 16px;
+            line-height: 30px;
+            border-radius: 3px;
+            border: 1px;
+            width: 100%;
+            display: block;
+            color: #445878;
+            background: #EEEFF7;
+            font-weight: bold;
+            margin-top: 1.5em;
+            cursor: pointer;
+        }
+
+        button:disabled {
+            cursor: progress;
+            opacity: .8;
+        }
+
+        .status {
+            min-height: 1.25em;
+            margin: 0.9em 0 0 0;
+            font-size: 14px;
+            line-height: 1.35;
+            text-align: center;
+            white-space: pre-line;
+        }
+
+        .status.error {
+            color: #b00020;
+        }
+
+        .status.success {
+            color: #1b5e20;
+        }
+
+        .back {
+            margin-top: 1.5em;
+            font-size: 14px;
+            text-align: center;
+        }
+
+        .back a {
+            color: #445878;
+        }
+
+        p {
+            line-height: 1.35;
+        }
+    </style>
+</head>
+
+<body>
+    <header>
+        <h1>Organizator Password Reset</h1>
+        <h2>Truth Cannot Contradict Truth</h2>
+    </header>
+    <div id="resetForm">
+        <section id="requestPanel">
+            <p>Enter your username or the email address on your account. If an account matches, we
+                will send instructions to the email address on file. A password reset link is only
+                sent to a verified email address.</p>
+            <form id="requestForm" autocomplete="off">
+                <div class="field-row">
+                    <label for="identifier">Username or email</label>
+                    <input id="identifier" name="identifier" type="text" autocorrect="off"
+                        autocapitalize="none" spellcheck="false" autocomplete="username" required>
+                </div>
+                <button id="requestButton" type="submit">Send reset instructions</button>
+                <p id="requestStatus" class="status" role="status" aria-live="polite"></p>
+            </form>
+        </section>
+
+        <section id="changePanel" hidden>
+            <p>Choose a new password for your account. It must be at least 10 characters long and
+                not one of the most commonly used passwords.</p>
+            <form id="changeForm">
+                <div class="field-row">
+                    <label for="new_password">New password</label>
+                    <input id="new_password" name="new_password" type="password" autocomplete="new-password" required>
+                </div>
+                <div class="field-row">
+                    <label for="confirm_password">Repeat new password</label>
+                    <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
+                </div>
+                <button id="changeButton" type="submit">Change password</button>
+                <p id="changeStatus" class="status" role="status" aria-live="polite"></p>
+            </form>
+        </section>
+
+        <section id="verifyPanel" hidden>
+            <p id="verifyStatus" class="status" role="status" aria-live="polite">Verifying your email address…</p>
+        </section>
+
+        <p class="back"><a href="/login.html">Back to login</a></p>
+    </div>
+
+    <script type="text/javascript">
+        const requestPanel = document.getElementById('requestPanel');
+        const changePanel = document.getElementById('changePanel');
+        const verifyPanel = document.getElementById('verifyPanel');
+        const requestStatus = document.getElementById('requestStatus');
+        const changeStatus = document.getElementById('changeStatus');
+        const verifyStatus = document.getElementById('verifyStatus');
+
+        function say(element, text, tone) {
+            element.textContent = text;
+            element.classList.remove('error', 'success');
+            if (tone) element.classList.add(tone);
+        }
+
+        async function postForm(path, params) {
+            return fetch(path, {
+                method: 'POST',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: {
+                    'Accept': 'text/plain',
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'Pragma': 'no-cache',
+                    'Cache-Control': 'no-cache',
+                },
+                body: new URLSearchParams(params).toString(),
+                mode: 'same-origin',
+            });
+        }
+
+        function retryMessage(response, fallback) {
+            const seconds = Number(response.headers.get('Retry-After'));
+            if (Number.isFinite(seconds) && seconds > 0) {
+                return `Too many attempts. Try again in ${Math.ceil(seconds)} seconds.`;
+            }
+            return fallback;
+        }
+
+        // Tokens arrive in the fragment, never in the query string: fragments are not sent to
+        // the server, not written to access logs and not sent as a referrer. Take them out of
+        // the address bar before anything else so they do not linger in history or in view.
+        const fragment = new URLSearchParams(window.location.hash.slice(1));
+        const resetToken = fragment.get('reset');
+        const verifyToken = fragment.get('verify');
+        if (resetToken || verifyToken) {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+
+        if (verifyToken) {
+            requestPanel.hidden = true;
+            changePanel.hidden = true;
+            verifyPanel.hidden = false;
+            (async () => {
+                try {
+                    const response = await postForm('/organizator/login/verify-email', { token: verifyToken });
+                    if (response.status === 204) {
+                        say(verifyStatus, 'Your email address is verified. You can now sign in.', 'success');
+                    } else if (response.status === 429) {
+                        say(verifyStatus, retryMessage(response, 'Too many attempts. Try again later.'), 'error');
+                    } else {
+                        const text = (await response.text()).trim();
+                        say(verifyStatus, text || 'This verification link is invalid or has expired.', 'error');
+                    }
+                } catch (e) {
+                    say(verifyStatus, 'Could not reach the server. Try again.', 'error');
+                }
+            })();
+        } else if (resetToken) {
+            requestPanel.hidden = true;
+            changePanel.hidden = false;
+            document.getElementById('changeForm').addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const button = document.getElementById('changeButton');
+                if (button.disabled) return;
+                const newPassword = document.getElementById('new_password').value;
+                const confirmPassword = document.getElementById('confirm_password').value;
+                if (newPassword !== confirmPassword) {
+                    say(changeStatus, 'The two passwords do not match.', 'error');
+                    return;
+                }
+                button.disabled = true;
+                say(changeStatus, 'Changing password…', null);
+                try {
+                    const response = await postForm('/organizator/login/reset', {
+                        token: resetToken,
+                        new_password: newPassword,
+                    });
+                    if (response.status === 204) {
+                        say(changeStatus, 'Your password has been changed. You can now sign in with the new password.', 'success');
+                        document.getElementById('changeForm').reset();
+                    } else if (response.status === 429) {
+                        say(changeStatus, retryMessage(response, 'Too many attempts. Try again later.'), 'error');
+                    } else {
+                        const text = (await response.text()).trim();
+                        say(changeStatus, text || 'This reset link is invalid or has expired.', 'error');
+                    }
+                } catch (e) {
+                    say(changeStatus, 'Could not reach the server. Try again.', 'error');
+                } finally {
+                    button.disabled = false;
+                }
+            });
+        } else {
+            changePanel.hidden = true;
+            verifyPanel.hidden = true;
+            requestPanel.hidden = false;
+            document.getElementById('requestForm').addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const button = document.getElementById('requestButton');
+                if (button.disabled) return;
+                const identifier = document.getElementById('identifier').value.trim();
+                if (!identifier) {
+                    say(requestStatus, 'Enter your username or email address.', 'error');
+                    return;
+                }
+                button.disabled = true;
+                say(requestStatus, 'Sending…', null);
+                try {
+                    const response = await postForm('/organizator/login/forgot', { identifier });
+                    if (response.status === 200) {
+                        const text = (await response.text()).trim();
+                        say(requestStatus, text || 'If an account matches that username or email, we have sent further instructions to the email address on file.', 'success');
+                    } else if (response.status === 429) {
+                        say(requestStatus, retryMessage(response, 'Too many attempts. Try again later.'), 'error');
+                    } else {
+                        const text = (await response.text()).trim();
+                        say(requestStatus, text || 'Could not send the request. Try again.', 'error');
+                    }
+                } catch (e) {
+                    say(requestStatus, 'Could not reach the server. Try again.', 'error');
+                } finally {
+                    button.disabled = false;
+                }
+            });
+        }
+    </script>
+</body>
+
+</html>

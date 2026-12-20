@@ -109,7 +109,7 @@ describe('UserList', () => {
     return form;
   }
 
-  function addUserField(field: 'username' | 'password'): HTMLInputElement {
+  function addUserField(field: 'username' | 'password' | 'email'): HTMLInputElement {
     return addUserForm().querySelector(`input[name="${field}"]`) as HTMLInputElement;
   }
 
@@ -795,4 +795,109 @@ describe('UserList', () => {
 
     expect(listStatus()).toBe('No changes to save.');
   });
+
+  function emailForm(): HTMLFormElement {
+    const form = fixture.nativeElement.querySelector('form.email-form') as HTMLFormElement | null;
+    if (!form) throw new Error('No email form is open');
+    return form;
+  }
+
+  async function openEmailFormFor(userName: string) {
+    button(`Change email for ${userName}`).click();
+    await fixture.whenStable();
+  }
+
+  it('lists a user\'s recovery email and whether it is verified', () => {
+    expectAccountRequest();
+    httpMock.expectOne({ url: '/organizator/user-roles', method: 'GET' }).flush([
+      { id: 1, name: 'admin', roles: [ROLES[0]], email: 'admin@example.org', emailVerified: true },
+      { id: 2, name: 'user', roles: [ROLES[1]], email: 'user@example.org', emailVerified: false },
+    ]);
+    fixture.detectChanges();
+
+    expect(rowFor('admin').textContent).toContain('admin@example.org');
+    expect(rowFor('user').textContent).toContain('user@example.org (unverified)');
+  });
+
+  it('changes an email with the admin\'s own password and reloads the list', async () => {
+    loadAdminList();
+    await openEmailFormFor('user');
+    const form = emailForm();
+    (form.querySelector('input[name="email"]') as HTMLInputElement).value = 'new@example.org';
+    (form.querySelector('input[name="old_password"]') as HTMLInputElement).value = 'my secret';
+    button('Send verification', form).click();
+    fixture.detectChanges();
+
+    const post = httpMock.expectOne({ url: '/organizator/password', method: 'POST' });
+    const body = post.request.body as HttpParams;
+    expect(body.get('username')).toBe('user');
+    expect(body.get('old_password')).toBe('my secret');
+    expect(body.get('email')).toBe('new@example.org');
+    expect(body.has('new_password')).toBe(false);
+    post.flush('Verification email sent to new@example.org', { status: 200, statusText: 'OK' });
+    await fixture.whenStable();
+
+    expect(rowStatusFor('user')).toBe('Verification email sent to new@example.org');
+    httpMock.expectOne({ url: '/organizator/user-roles', method: 'GET' }).flush(structuredClone(USERS));
+  });
+
+  it('explains a refused email change on the row', async () => {
+    loadAdminList();
+    await openEmailFormFor('user');
+    const form = emailForm();
+    (form.querySelector('input[name="email"]') as HTMLInputElement).value = 'taken@example.org';
+    (form.querySelector('input[name="old_password"]') as HTMLInputElement).value = 'my secret';
+    button('Send verification', form).click();
+    fixture.detectChanges();
+
+    httpMock
+      .expectOne({ url: '/organizator/password', method: 'POST' })
+      .flush('That email address is already in use', { status: 409, statusText: 'Conflict' });
+    await fixture.whenStable();
+
+    expect(rowStatusFor('user')).toBe('That email address is already in use');
+    expect(emailForm()).toBeTruthy(); // still open so it can be corrected
+  });
+
+  it('lets a non-admin set their own email without fetching the user list', async () => {
+    expectAccountRequest({ name: 'ovidiu', isAdmin: false, roles: [ROLES[1]] });
+    await openEmailFormFor('ovidiu');
+    const form = emailForm();
+    (form.querySelector('input[name="email"]') as HTMLInputElement).value = 'ovidiu@example.org';
+    (form.querySelector('input[name="old_password"]') as HTMLInputElement).value = 'old1';
+    button('Send verification', form).click();
+    fixture.detectChanges();
+
+    const post = httpMock.expectOne({ url: '/organizator/password', method: 'POST' });
+    const body = post.request.body as HttpParams;
+    expect(body.get('username')).toBe('ovidiu');
+    expect(body.get('email')).toBe('ovidiu@example.org');
+    post.flush('Verification email sent to ovidiu@example.org', { status: 200, statusText: 'OK' });
+    await fixture.whenStable();
+
+    expect(rowStatusFor('ovidiu')).toBe('Verification email sent to ovidiu@example.org');
+    httpMock.expectNone({ url: '/organizator/user-roles', method: 'GET' });
+  });
+
+  it('includes the optional email when creating a user', async () => {
+    loadAdminList();
+    const form = await openAddUserForm();
+    addUserField('username').value = 'newuser';
+    addUserField('password').value = 'a-long-password';
+    addUserField('email').value = 'new@example.org';
+    button('Create user', form).click();
+    fixture.detectChanges();
+
+    const post = httpMock.expectOne({ url: '/organizator/user-roles', method: 'POST' });
+    expect(post.request.body).toEqual({
+      username: 'newuser',
+      password: 'a-long-password',
+      roleIds: [],
+      email: 'new@example.org',
+    });
+    post.flush(JSON.stringify({ id: 102, name: 'newuser' }), { status: 201, statusText: 'Created' });
+    await fixture.whenStable();
+    httpMock.expectOne({ url: '/organizator/user-roles', method: 'GET' }).flush(structuredClone(USERS));
+  });
+
 });

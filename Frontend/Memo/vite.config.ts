@@ -23,6 +23,7 @@ const html_pages = {
     login: resolve(__dirname, 'build/main/login.html'),
     logout: resolve(__dirname, 'build/main/logout.html'),
     password: resolve(__dirname, 'build/main/password.html'),
+    reset: resolve(__dirname, 'build/main/reset.html'),
 };
 
 /// The manifest's address carries its contents. A build whose manifest changed asks for a
@@ -203,6 +204,9 @@ export default defineConfig({
                     }
                     if(url === '/password.html') {
                         req.url = '/build/main/password.html';
+                    }
+                    if(url === '/reset.html') {
+                        req.url = '/build/main/reset.html';
                     }
                     // The calendar's two URLs, exactly — not a prefix: /calendar/anything is not a
                     // route, and the worker's denylist sends it to the server for the same reason.

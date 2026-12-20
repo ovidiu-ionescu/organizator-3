@@ -58,6 +58,7 @@ describe("The service worker's navigation denylist", () => {
     expect(denied("/login.html?r=%2Fmemo%2F1")).to.be.true;
     expect(denied("/logout.html")).to.be.true;
     expect(denied("/password.html")).to.be.true;
+    expect(denied("/reset.html")).to.be.true;
   });
 
   it("should not answer for where the app is not", () => {
