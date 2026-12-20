@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Chat favicon for the local (pillow) deployment: the memo app icon in green as background with the chat bubble in white. -->
+  <path d="M0 64L32 64L64 32L32 32L32 0L0 32Z" fill="#008000"/>
+  <g transform="translate(2.66 22.99) scale(0.62)">
+    <path d="M12 17h40a4 4 0 014 4v20a4 4 0 01-4 4H30l-12 9v-9h-6a4 4 0 01-4-4V21a4 4 0 014-4z" fill="#ffffff"/><circle cx="22" cy="31" r="3" fill="#008000"/><circle cx="32" cy="31" r="3" fill="#008000"/><circle cx="42" cy="31" r="3" fill="#008000"/>
+  </g>
+</svg>

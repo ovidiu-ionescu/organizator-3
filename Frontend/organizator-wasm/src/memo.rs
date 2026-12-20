@@ -83,6 +83,16 @@ impl Status {
     }
 }
 
+fn shannon_entropy(s: &str) -> f64 {
+    let mut freq = std::collections::HashMap::new();
+    for c in s.chars() { *freq.entry(c).or_insert(0usize) += 1; }
+    let len = s.chars().count() as f64;
+    freq.values().map(|&n| {
+        let p = n as f64 / len;
+        -p * p.log2()
+    }).sum()
+}
+
 fn is_space(c: char) -> bool {
     [' ', '\t', '\n', '\r'].contains(&c)
 }
@@ -131,7 +141,27 @@ fn b64here(s: &str) -> Vec<PartDescriptor> {
             base64: false,
         });
     }
+    // we iterate over the parts and toggle the base64 flag if the entropy is too low, this is to
+    // avoid false positives
     status.parts
+        .iter_mut()
+        .filter(|p| p.base64)
+        .for_each(|p| {
+            let part = &s[p.start..p.end];
+            let entropy = shannon_entropy(part);
+            if entropy < 4.0 {
+                p.base64 = false;
+            }
+        });
+    status.parts
+}
+
+/// Whether the text contains a base64 segment that `memo_decrypt` would try to decrypt.
+///
+/// This is the same segment detection decryption and base64 truncation use; callers outside this
+/// module must ask this rather than carry their own copy of the rules.
+pub fn has_encrypted_segments(s: &str) -> bool {
+    b64here(s).iter().any(|part| part.base64)
 }
 
 #[cfg(test)]
@@ -195,6 +225,22 @@ JhVyXYWFhYVkprM94+hLMA=="#;
     }
 
     #[test]
+    fn has_encrypted_segments_test() {
+        assert!(super::has_encrypted_segments(
+            "# a memo\nAGjlz4sBAAB/IiIgkM4A0CbkAHqAm26s\nmore text Amjlz4sBAAAAwHr7o23ch32Ne8WVlfVH"
+        ));
+        let s = super::memo_encrypt(
+            "# t\n\u{300c}The secret\u{300d}",
+            "secret",
+            1797800506192);
+        assert!(super::has_encrypted_segments(&s.unwrap()));
+        assert!(!super::has_encrypted_segments("plain text no secrets"));
+        assert!(!super::has_encrypted_segments("# memo\n「secret」"));
+        assert!(!super::has_encrypted_segments("http://www.positioniseverything"));
+        assert!(!super::has_encrypted_segments("short AAAA"));
+    }
+
+    #[test]
     fn fake_b64_2() {
         let s = r#"# Serverless
 _2020-05-08_  
@@ -209,6 +255,18 @@ _2020-05-08_
             .for_each(|p| print!("\u{300C}{}\u{300D}{} ", &s[p.start..p.end], p.base64));
         assert_eq!(parts.len(), 1);
     }
+
+  #[test]
+  fn fake_b64_3() {
+    let s = include_str!("../test_data/fake_b64.txt");
+    let parts = super::b64here(&s);
+    parts
+      .iter()
+      .filter(|p| p.base64)
+      .for_each(|p| println!("\u{300C}{}\u{300D} ", &s[p.start..p.end]));
+    // we get six parts, the entropy check marks three of them as non-base64
+    assert_eq!(parts.len(), 6);
+  }
 }
 
 /// Truncates the large segments of base64 and adds an ellipsis inside input string

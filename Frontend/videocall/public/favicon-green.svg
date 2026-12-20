@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Videocall favicon for the local (pillow) deployment: the memo app icon in green as background with the camera in white. -->
+  <path d="M0 64L32 64L64 32L32 32L32 0L0 32Z" fill="#008000"/>
+  <g transform="translate(0.74 23.24) scale(0.68)">
+    <rect x="10" y="20" width="30" height="24" rx="5" fill="#ffffff"/><path d="M42 27l12-7v24l-12-7z" fill="#ffffff"/>
+  </g>
+</svg>

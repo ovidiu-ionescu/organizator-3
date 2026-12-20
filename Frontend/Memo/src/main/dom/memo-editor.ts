@@ -20,9 +20,8 @@ import {alignedText, digestMessage} from "./util.js";
 import { promptPassword} from "./password.js";
 import { current_position } from "./location.js";
 import { clipboard_images } from "./clipboard-images.js";
-
 // @ts-ignore
-import {memo_decrypt, memo_encrypt, process_markdown,} from "../pkg/organizator_wasm.js";
+import {has_encrypted_segments, memo_decrypt, memo_encrypt, process_markdown,} from "../pkg/organizator_wasm.js";
 import {MemoGroupList} from "./group-list";
 import {wasm_ready} from "./wasm.js";
 
@@ -301,10 +300,10 @@ const template = `
     <div id="container">
       <nav id="toolbar">
         <img-inline-svg id="password_button" src="/images/vpn_key-white-48dp.svg" title="password"></img-inline-svg>
-        <img-inline-svg id="decrypt_button" src="/images/ic_lock_open_48px.svg" title="decrypt"></img-inline-svg>
-        <img-inline-svg id="encrypt_button" src="/images/ic_lock_48px.svg" title="encrypt"></img-inline-svg>
+        <img-inline-svg id="encryption_button" src="/images/ic_lock_open_48px.svg" title="memo is not encrypted"></img-inline-svg>
         <img-inline-svg id="edit_button" src="/images/ic_create_48px.svg" title="toggle edit/view"></img-inline-svg>
-        <img-inline-svg id="share_button" src="/images/share-white-48dp.svg" title="show sharing status"></img-inline-svg>
+        <img-inline-svg id="sharing_button" src="/images/ic_people_48px.svg" title="show sharing status"></img-inline-svg>
+        <img-inline-svg id="copy_url_button" src="/images/share-white-48dp.svg" title="copy memo URL"></img-inline-svg>
         <img-inline-svg id="history_button" src="/images/ic_history_48px.svg" title="show history"></img-inline-svg>
         <span id="memo_id" title="memo id"></span>
       </nav>
@@ -321,9 +320,9 @@ const template = `
           <img-inline-svg id="location_button" src="/images/ic_place_48px.svg" title="insert a link to where you are"></img-inline-svg>
           <img-inline-svg id="table_button" src="/images/border_all-white-48dp.svg" title="insert markdown table"></img-inline-svg>
           <img-inline-svg id="crypto_button" src="/images/enhanced_encryption-white-48dp.svg" title="insert secret info"></img-inline-svg>
-          <img-inline-svg id="upload_button" src="/images/publish-white-48dp.svg" title="insert image (or any file)"></img-inline-svg>
+          <img-inline-svg id="upload_button" src="/images/attach_file-white-48dp.svg" title="attach a file or image"></img-inline-svg>
           <input type="file" id="file_upload" style="display: none">
-          <img-inline-svg id="save_all_button" src="/images/save_alt-24px.svg" title="save to server"></img-inline-svg>
+          <img-inline-svg id="save_all_button" src="/images/cloud_upload-white-48dp.svg" title="save to server"></img-inline-svg>
         </nav>
         <div id="edit_meta">
           <span id="edit_user"></span>
@@ -338,6 +337,38 @@ const template = `
       </div>
     </div>
 `;
+
+/**
+ * Write text to the clipboard. The async Clipboard API is the way; the old execCommand path
+ * is the fallback for a browser that refuses it (permission, an older WebView), so copying the
+ * link still works without needing the reader to select the URL from the status line.
+ */
+async function copy_text(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (e) {
+      konsole.log("Clipboard API refused the copy, trying the fallback", e);
+    }
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "0";
+  area.style.left = "0";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  try {
+    if (!document.execCommand("copy")) {
+      throw new Error("the browser refused the copy command");
+    }
+  } finally {
+    area.remove();
+  }
+}
 
 declare global {
   interface Date {
@@ -392,6 +423,9 @@ export class MemoEditor extends HTMLElement {
   /// these two are what the save button's colour is decided from.
   private _saved_text: Undef<string>;
   private _dirty: Undef<boolean>;
+  /// Bumped whenever the sharing panel is closed or a newer request takes over, so a permission
+  /// reply that arrives late cannot put an old memo's sharing on the one now open.
+  private _sharing_request = 0;
 
   constructor() {
     super();
@@ -413,6 +447,7 @@ export class MemoEditor extends HTMLElement {
     // There is no memo yet, so there is no history to show.
     this._show_history_button();
     this._show_memo_id();
+    this._update_encryption_button();
 
     // show the password dialog
     this.$.password_button.addEventListener("click", async () => {
@@ -420,36 +455,8 @@ export class MemoEditor extends HTMLElement {
       this._password = pwd ? pwd : this._password;
     });
 
-    this.$.decrypt_button.addEventListener("click", async () => {
-      konsole.log(`Starting decryption of memo ${this._memoId}`);
-      const password = await this._get_password();
-      if (!password) {
-        this.$.status.innerText = "No password was given, so nothing was decrypted.";
-        return;
-      }
-      const stored = this.$.source.value;
-      const clear_text = memo_decrypt(stored, password);
-      // The pair is recorded because decrypting is not an edit: what was decrypted is the memo
-      // the server holds, and saving it again has to produce exactly that ciphertext. Encrypting
-      // afresh writes a new nonce, which makes a memo nobody touched look changed — marked dirty
-      // for ever, and sent back to the server on every save.
-      this._encrypted_from = clear_text;
-      this._encrypted_to = stored;
-      if (this._edit) {
-        this.value = clear_text;
-      } else {
-        this.$.presentation.innerHTML = process_markdown(clear_text, 0);
-      }
-    });
-
-    this.$.encrypt_button.addEventListener("click", async () => {
-      try {
-        this.value = await this._encrypt();
-      } catch (e) {
-        this.$.status.innerText = `${e instanceof Error ? e.message : e}`;
-        return;
-      }
-      this.save_local_only({ type: "Encryption button" });
+    this.$.encryption_button.addEventListener("click", () => {
+      void this._toggle_encryption();
     });
 
     // Editing
@@ -464,8 +471,12 @@ export class MemoEditor extends HTMLElement {
       }
     });
 
-    this.$.share_button.addEventListener("click", () => {
-      this._show_sharing();
+    this.$.sharing_button.addEventListener("click", () => {
+      void this._show_sharing();
+    });
+
+    this.$.copy_url_button.addEventListener("click", () => {
+      void this._copy_memo_url();
     });
 
     this.$.history_button.addEventListener("click", () => {
@@ -580,7 +591,10 @@ export class MemoEditor extends HTMLElement {
     });
 
     // React to an edit as it is made, rather than when the memo next reaches the database.
-    this.$.source.addEventListener("input", () => this._show_save_colour());
+    this.$.source.addEventListener("input", () => {
+      this._show_save_colour();
+      this._update_encryption_button();
+    });
 
     // Upload a file and insert its markdown link where the cursor is. Shared by the file
     // chooser and pictures pasted into the editor.
@@ -739,6 +753,8 @@ export class MemoEditor extends HTMLElement {
     this.$.presentation.style.display = "block";
     this.$.editing.style.display = "none";
     this._edit = false;
+    this.$.edit_button.style.color = "";
+    this._hide_sharing();
     this._display_markdown();
   }
   _show_editor() {
@@ -746,6 +762,8 @@ export class MemoEditor extends HTMLElement {
     this.$.presentation.style.display = "none";
     this.$.editing.style.display = "";
     this._edit = true;
+    this.$.edit_button.style.color = "green";
+    this._hide_sharing();
   }
 
   _move_header_in_presentation() {
@@ -808,6 +826,7 @@ export class MemoEditor extends HTMLElement {
   set value(markdown: string) {
     this.$.source.value = markdown;
     this._display_markdown();
+    this._update_encryption_button();
     if (this.isConnected) this._resizeTextArea();
   }
 
@@ -836,6 +855,115 @@ export class MemoEditor extends HTMLElement {
       this.$.password.then = { resolve, reject };
       this.$.modal_password.style.display = "flex";
     });
+  }
+
+  /**
+   * The single lock button shows the current state of the text: a closed padlock when the
+   * text contains encrypted sections, an open one when it is clear (whether or not it carries
+   * 「…」 markers waiting to be encrypted).
+   */
+  _update_encryption_button() {
+    const button = this.$.encryption_button;
+    if (!button) return;
+    // The segment test lives in wasm, so it can only be called once the module has loaded. The
+    // template starts with the open padlock, and this fills in the real state as soon as an
+    // answer is possible.
+    void wasm_ready()
+      .then(() => {
+        const encrypted = has_encrypted_segments(this.$.source.value);
+        const src = encrypted ? "/images/ic_lock_48px.svg" : "/images/ic_lock_open_48px.svg";
+        if (button.getAttribute("src") !== src) button.setAttribute("src", src);
+        button.setAttribute(
+          "title",
+          encrypted ? "memo is encrypted — click to decrypt" : "memo is not encrypted — click to encrypt"
+        );
+      })
+      .catch((e: unknown) => konsole.error("Could not read the memo encryption state", e));
+  }
+
+  /**
+   * One button for both directions. Encrypted text is decrypted; clear text carrying the
+   * 「…」 secret markers is encrypted; clear text with nothing marked has nothing to encrypt.
+   * Every outcome is said in the status line, and a failed decryption leaves the text and the
+   * closed padlock exactly as they were.
+   */
+  async _toggle_encryption() {
+    await wasm_ready();
+    const stored = this.$.source.value;
+    if (has_encrypted_segments(stored)) {
+      const password = await this._get_password();
+      if (!password) {
+        this.$.status.innerText = "No password was given, so the memo was not decrypted.";
+        this._update_encryption_button();
+        return;
+      }
+      let clear_text = stored;
+      let failure: Undef<string>;
+      try {
+        clear_text = memo_decrypt(stored, password);
+      } catch (e) {
+        failure = e instanceof Error ? e.message : `${e}`;
+      }
+      // A wrong password does not decode to readable text: the wasm decryptor hands back the
+      // stored ciphertext unchanged. A successful decryption replaces each encrypted section
+      // with 「clear text」. Both are checked so a failure cannot be saved over the ciphertext.
+      const failed =
+        failure !== undefined ||
+        clear_text === stored ||
+        !clear_text.includes(ENCRYPTED_PART);
+      if (failed) {
+        konsole.error(
+          `Could not decrypt memo ${this._memoId}`,
+          failure ?? "wrong password or unreadable ciphertext"
+        );
+        // The cached password was wrong; the next press asks again instead of retrying it.
+        this._password = undefined;
+        this.$.status.innerText =
+          failure !== undefined
+            ? `Decryption failed: ${failure}. The memo is still encrypted.`
+            : "Decryption failed: bad password. The memo is still encrypted.";
+        this._update_encryption_button();
+        return;
+      }
+      // The pair is recorded because decrypting is not an edit: what was decrypted is the memo
+      // the server holds, and saving it again has to produce exactly that ciphertext. Encrypting
+      // afresh writes a new nonce, which makes a memo nobody touched look changed — marked dirty
+      // for ever, and sent back to the server on every save.
+      this._encrypted_from = clear_text;
+      this._encrypted_to = stored;
+      this.value = clear_text;
+      this.$.status.innerText = "Memo decrypted.";
+      return;
+    }
+
+    if (!stored.includes(ENCRYPTED_PART)) {
+      this.$.status.innerText =
+        "Nothing to encrypt: select text and use the secret button to mark it with 「…」 first.";
+      this._update_encryption_button();
+      return;
+    }
+
+    const password = await this._get_password();
+    if (!password) {
+      this.$.status.innerText = "No password was given, so the memo was not encrypted.";
+      this._update_encryption_button();
+      return;
+    }
+    try {
+      const encrypted = await this._encrypt();
+      if (encrypted === stored) {
+        this.$.status.innerText = "Nothing was encrypted.";
+        this._update_encryption_button();
+        return;
+      }
+      this.value = encrypted;
+      this.$.status.innerText = "Memo encrypted.";
+      await this.save_local_only({ type: "Encryption button" });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : `${e}`;
+      this.$.status.innerText = `Encryption failed: ${message}`;
+      this._update_encryption_button();
+    }
   }
 
   async _encrypt() {
@@ -953,6 +1081,7 @@ export class MemoEditor extends HTMLElement {
     this._timestamp = 0;
     this._display_timestamp();
     this.$.source.value = "";
+    this._update_encryption_button();
     this.$.edit_memogroup.value = "-1";
     this._readonly = false;
     // Whoever writes a new memo owns it, so the group is theirs to choose from the start.
@@ -1124,38 +1253,83 @@ export class MemoEditor extends HTMLElement {
       this._memoId !== undefined && this._memoId > 0 ? String(this._memoId) : "";
   }
 
-  async _show_sharing() {
-    const memogroup_id = (this.$.edit_memogroup as unknown as GroupList)?.memogroup?.id;
-    if(!memogroup_id) {
-      konsole.log(`Memo ${this._memoId} has no extra permissions`);
+  /**
+   * Put a markdown link to the memo on the clipboard. Only a memo the server has assigned an id
+   * has an address somebody else can open; a new memo is still only here (and its negative
+   * placeholder id would lead nowhere).
+   */
+  async _copy_memo_url() {
+    const id = this._memoId;
+    if (id === undefined || id < 0) {
+      this.$.status.innerText = "Save the memo to the server before copying its link.";
       return;
     }
+    const url = new URL(`/memo/${id}`, window.location.origin).href;
+    const first_line = this.$.source.value.split(/\r?\n|\r/)[0] ?? "";
+    const title = first_line.replace(/^#+\s+/, "").replace(/([\\[\]])/g, "\\$1");
+    const link = `[memo: ${title}](${url})`;
+    try {
+      await copy_text(link);
+      this.$.status.innerText = `Memo link copied: ${link}`;
+    } catch (e) {
+      konsole.error("Could not copy the memo link", e);
+      this.$.status.innerText = `Could not copy the memo link automatically: ${link}`;
+    }
+  }
+
+  /// Close the sharing panel and return the button to its ordinary colour. Also drops any
+  /// permission fetch still in flight, which would otherwise open the panel after the memo has
+  /// changed or the reader has left editing.
+  _hide_sharing() {
+    this._sharing_request++;
+    this.$.sharing_button.style.color = "";
+    this.$.presentation.querySelector("#explicit_permissions")?.remove();
+  }
+
+  async _show_sharing() {
     const DIVID = "explicit_permissions";
-    let perm_div = this.$.presentation.querySelector(`#${DIVID}`);
-    if(perm_div) {
-      konsole.log(`Hide explicit permissions for memo ${this._memoId}`)
-      perm_div.parentNode!.removeChild(perm_div);
+    const perm_div = this.$.presentation.querySelector(`#${DIVID}`);
+    if (perm_div) {
+      konsole.log(`Hide explicit permissions for memo ${this._memoId}`);
+      this._hide_sharing();
       return;
     }
 
+    const memogroup_id = (this.$.edit_memogroup as unknown as GroupList)?.memogroup?.id;
+    if (!memogroup_id) {
+      this._hide_sharing();
+      this.$.status.innerText = "This memo is not shared.";
+      return;
+    }
+
+    // Claim the request before awaiting the permissions: another click, or another memo, can
+    // start a newer one and the late answer must not be drawn over it.
+    const request = ++this._sharing_request;
     const permission_lines = await server_comm.get_explicit_permission(memogroup_id);
-    perm_div = document.createElement("div");
-    perm_div.id = DIVID;
-    this.$.presentation.insertBefore(perm_div, this.$.presentation.firstChild);
+    if (request !== this._sharing_request) return;
+    if (!permission_lines?.length) {
+      this.$.sharing_button.style.color = "";
+      this.$.status.innerText = "This memo is not shared.";
+      return;
+    }
+
+    const div = document.createElement("div");
+    div.id = DIVID;
+    this.$.presentation.insertBefore(div, this.$.presentation.firstChild);
     const title = document.createElement("h3");
-    title.innerText = permission_lines?.length ? permission_lines[0].memo_group_name : `No extra rights defined`;
-    perm_div.appendChild(title);
-    const dl = perm_div.appendChild(document.createElement("dl"));
+    title.innerText = permission_lines[0].memo_group_name;
+    div.appendChild(title);
+    const dl = div.appendChild(document.createElement("dl"));
     let ug = "";
     const PERM = [' ', 'R', 'W'];
-    if(permission_lines)
     permission_lines.forEach(p => {
       if(p.user_group_name != ug) {
         ug = p.user_group_name;
         dl.appendChild(document.createElement("dt")).innerText = `${p.user_group_name}: ${PERM[p.access]}`;
       }
       dl.appendChild(document.createElement('dd')).innerText = p.username;
-    })
+    });
+    this.$.sharing_button.style.color = "green";
   }
 }
 

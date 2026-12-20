@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  The chat app's own icon (the one in favicon.svg and the PWA manifest), in colour, for the large
+  The chat app's own PWA icon (the one in the PWA manifest), in colour, for the large
   notification icon. Chrome on Android needs a large icon for the notification; with only the
   status-bar badge set, the badge is not drawn.
 -->

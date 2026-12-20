@@ -46,6 +46,11 @@ pub fn memo_decrypt(text: &str, password: &str) -> String {
 }
 
 #[wasm_bindgen]
+pub fn has_encrypted_segments(text: &str) -> bool {
+    memo::has_encrypted_segments(text)
+}
+
+#[wasm_bindgen]
 pub fn memo_encrypt(text: &str, password: &str, nonce: f64) -> String {
     match memo::memo_encrypt(text, password, nonce as u64) {
         Ok(s) => s,
@@ -88,7 +93,7 @@ mod tests {
     #[test]
     fn test_transform_markdown() {
         assert_eq!(super::transform_markdown(r#"[my link](https://mydomain.net)"#),
-        r#"<p><a href="https://mydomain.net" target="_blank" rel="noreferrer">my link</a></p>
+        r#"<p><a href="https://mydomain.net" target="_blank" rel="noopener noreferrer">my link</a></p>
 "#);
     }
 }

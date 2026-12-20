@@ -12,6 +12,9 @@ test:
 
 # The same files the package puts in /var/www/organizator.ro/videocall, for a machine that has
 # the frontend source. The signaling service still has to be running (see Backend/Server).
+# The local instance on pillow wears the green memo background, like the other apps there;
+# production installs the blue favicon.svg the build produces.
 deploy-local: build
   mkdir -p {{www}}/videocall
   cp -r dist/. {{www}}/videocall/
+  cp dist/favicon-green.svg {{www}}/videocall/favicon.svg

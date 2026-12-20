@@ -6,6 +6,9 @@
 import konsole from "./console_log.js";
 
 export class ImgInlineSvg extends HTMLElement {
+  private loaded_src: string | undefined;
+  private load_generation = 0;
+
   _color() {
     const fillColor = getComputedStyle(this).color || "white";
     // No shadow root yet means no svg to colour — which is the case for an element whose src was
@@ -23,10 +26,21 @@ export class ImgInlineSvg extends HTMLElement {
       konsole.error("ImgInlineSvg needs a src");
       return
     }
-    const shadow = this.attachShadow({ mode: "open" });
-    fetch(imgSrc)
+    this.attachShadow({ mode: "open" });
+    this.loaded_src = imgSrc;
+    this._load(imgSrc);
+  }
+
+  private _load(src: string) {
+    const shadow = this.shadowRoot;
+    if (!shadow) return;
+    const generation = ++this.load_generation;
+    fetch(src)
       .then((response) => response.text())
       .then((svgText) => {
+        // A later src change may have overtaken this fetch; the older answer must not replace
+        // the icon the element is now showing.
+        if (generation !== this.load_generation) return;
         shadow.innerHTML = `
         <style>
         :host {
@@ -54,6 +68,13 @@ export class ImgInlineSvg extends HTMLElement {
   attributeChangedCallback(name: string, oldValue: string, newValue: string) {
     if (name === "style") {
       this._color();
+      return;
+    }
+    if (name === "src") {
+      if (!newValue || newValue === this.loaded_src) return;
+      this.loaded_src = newValue;
+      if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+      this._load(newValue);
     }
   }
 }

@@ -10,5 +10,13 @@ deploy: build
   mkdir -p /var/www/organizator.ro/user-admin
   cp -r dist/user-administration/browser/* /var/www/organizator.ro/user-admin/
 
+# The local instance on pillow wears the green memo background, like the other apps there;
+# production gets the blue favicon the build produces.
+deploy-local: build
+  mkdir -p /var/www/organizator.ro/user-admin
+  cp -r dist/user-administration/browser/* /var/www/organizator.ro/user-admin/
+  cp dist/user-administration/browser/favicon-green.svg /var/www/organizator.ro/user-admin/favicon.svg
+  cp dist/user-administration/browser/favicon-green.ico /var/www/organizator.ro/user-admin/favicon.ico
+
 build:
   ng build --base-href=/user-admin/

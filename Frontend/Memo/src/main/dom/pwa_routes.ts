@@ -95,8 +95,8 @@ export const PWA_EXTRA_PRECACHE: string[] = [
   '/images/ic_link_48px.svg',
   '/images/border_all-white-48dp.svg',
   '/images/enhanced_encryption-white-48dp.svg',
-  '/images/publish-white-48dp.svg',
-  '/images/save_alt-24px.svg',
+  '/images/attach_file-white-48dp.svg',
+  '/images/cloud_upload-white-48dp.svg',
   // password.ts, the two buttons of the password dialog
   '/images/ic_clear_48px.svg',
   '/images/ic_done_48px.svg',

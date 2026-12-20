@@ -8,6 +8,7 @@ import * as db from "@dom/memo_db.js";
 import type {MemoGroupList} from "@dom/group-list.js";
 import type {ThemeList} from "@dom/theme-list.js";
 import {apply_theme} from "@dom/theme.js";
+import type {PermissionDetailLine} from "@dom/memo_interfaces.js";
 // The palettes, as the page loads them: without this the variables the editor reads are undefined
 // and every colour falls back to the hard-coded default.
 import "../../src/html/themes.css";
@@ -25,12 +26,18 @@ beforeAll(async () => {
   await init();
 });
 
-const stub_the_server = () => {
+const stub_the_server = (permissions: PermissionDetailLine[] = []) => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const target = String(url);
     if (target.includes("memogroup")) {
       return new Response(
         JSON.stringify({ memogroups: [], requester: { id: 1, name: "ovidiu" } }),
+        { headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (target.includes("explicit_permissions")) {
+      return new Response(
+        JSON.stringify({ permissions, requester: { id: 1, name: "ovidiu" } }),
         { headers: { "Content-Type": "application/json" } }
       );
     }
@@ -232,7 +239,7 @@ describe("The memo editor", () => {
 
     // The reader clicks decrypt to read it — not an edit. The editor's text becomes the clear
     // text, and the record it writes must not now claim the memo has changed.
-    (editor.shadowRoot?.querySelector("#decrypt_button") as HTMLElement).click();
+    (editor.shadowRoot?.querySelector("#encryption_button") as HTMLElement).click();
     const source = editor.shadowRoot?.querySelector("#source") as HTMLTextAreaElement;
     // Editing, which is where a reader is when they decrypt: the clear text goes into the
     // textarea, and the ciphertext that was there is what gets lost.
@@ -606,6 +613,25 @@ describe("The memo editor", () => {
     expect(source.value).to.be.equal(before);
   });
 
+  it("should turn the edit button green while editing and back when viewing", async () => {
+    stub_the_server();
+    const editor = make_editor();
+    await editor.set_memo({ id: 42, text: "# a memo", timestamp: 100 }, true);
+    const button = editor.shadowRoot?.querySelector("#edit_button") as HTMLElement;
+
+    expect(button.style.color).to.be.equal("");
+
+    button.click();
+    expect(button.style.color).to.be.equal("green");
+    await vi.waitFor(() => {
+      const svg = button.shadowRoot?.querySelector("svg");
+      expect(svg?.style.fill).to.be.equal("rgb(0, 128, 0)");
+    });
+
+    button.click();
+    expect(button.style.color).to.be.equal("");
+  });
+
   it("should lay its toolbars out as rows without gaps", () => {
     stub_the_server();
     const editor = make_editor();
@@ -646,5 +672,222 @@ describe("The memo editor", () => {
     // Still holding its memo. Clearing it here is what turned one database error into an editor
     // that saved nothing at all until the page was reloaded.
     expect(editor.memoId).to.be.equal(42);
+  });
+
+  it("should keep sharing status and copying the memo URL on separate buttons", async () => {
+    stub_the_server();
+    const editor = make_editor();
+
+    const sharing = editor.shadowRoot?.querySelector<HTMLElement>("#sharing_button");
+    const copy = editor.shadowRoot?.querySelector<HTMLElement>("#copy_url_button");
+    expect(sharing?.getAttribute("src")).to.be.equal("/images/ic_people_48px.svg");
+    expect(copy?.getAttribute("src")).to.be.equal("/images/share-white-48dp.svg");
+
+    editor.memoId = 42;
+    editor.value = "# Shared memo\nbody";
+    const written: string[] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          written.push(text);
+        },
+      },
+    });
+    try {
+      copy?.click();
+      await vi.waitFor(() => expect(written).to.have.length(1));
+      const url = `${window.location.origin}/memo/42`;
+      expect(written[0]).to.be.equal(`[memo: Shared memo](${url})`);
+      await vi.waitFor(() =>
+        expect(editor.shadowRoot?.querySelector("#status")?.textContent ?? "").to.contain(
+          `[memo: Shared memo](${url})`
+        )
+      );
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+      else delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it("should copy a markdown link using the first line as the title", async () => {
+    stub_the_server();
+    const editor = make_editor();
+    editor.memoId = 47;
+    const written: string[] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          written.push(text);
+        },
+      },
+    });
+    try {
+      // Without a heading marker the first line is still the title.
+      editor.value = "Plain title\nsecond line";
+      editor.shadowRoot?.querySelector<HTMLElement>("#copy_url_button")?.click();
+      await vi.waitFor(() => expect(written).to.have.length(1));
+      expect(written[0]).to.be.equal(
+        `[memo: Plain title](${window.location.origin}/memo/47)`
+      );
+
+      // A heading's leading hashes are not part of the title, and brackets in it are escaped so
+      // the copied text stays a valid markdown link.
+      editor.value = "## Title [with brackets]\nbody";
+      editor.shadowRoot?.querySelector<HTMLElement>("#copy_url_button")?.click();
+      await vi.waitFor(() => expect(written).to.have.length(2));
+      expect(written[1]).to.be.equal(
+        `[memo: Title \\[with brackets\\]](${window.location.origin}/memo/47)`
+      );
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+      else delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it("should turn the sharing button green while the sharing panel is open", async () => {
+    stub_the_server([
+      {
+        memo_group_id: 20,
+        memo_group_name: "Friends",
+        user_group_id: 5,
+        user_group_name: "Family",
+        user_id: 2,
+        username: "alice",
+        access: 1,
+      },
+    ]);
+    const editor = make_editor();
+    await editor.set_memo(
+      { id: 43, text: "# a memo", timestamp: 100, memogroup: { id: 20, name: "Friends" } },
+      true
+    );
+    const presentation = editor.shadowRoot?.querySelector("#presentation") as HTMLElement;
+    await vi.waitFor(() => expect(presentation.textContent).to.contain("a memo"));
+
+    const button = editor.shadowRoot?.querySelector("#sharing_button") as HTMLElement;
+    button.click();
+    await vi.waitFor(() => expect(button.style.color).to.be.equal("green"));
+    const panel = presentation.querySelector("#explicit_permissions");
+    expect(panel?.textContent).to.contain("Friends");
+    expect(panel?.textContent).to.contain("Family: R");
+    expect(panel?.textContent).to.contain("alice");
+    await vi.waitFor(() => {
+      const svg = button.shadowRoot?.querySelector("svg");
+      expect(svg?.style.fill).to.be.equal("rgb(0, 128, 0)");
+    });
+
+    // A second press closes the panel and puts the button back to its ordinary colour.
+    button.click();
+    expect(button.style.color).to.be.equal("");
+    expect(presentation.querySelector("#explicit_permissions")).to.be.null;
+  });
+
+  it("should say a memo is not shared and stay uncoloured when it has no permissions", async () => {
+    stub_the_server();
+    const status = (editor: ReturnType<typeof make_editor>) =>
+      editor.shadowRoot?.querySelector("#status")?.textContent ?? "";
+
+    // No memo group at all: the button says so rather than only logging it.
+    const editor = make_editor();
+    await editor.set_memo({ id: 44, text: "# a memo", timestamp: 100 }, true);
+    const button = editor.shadowRoot?.querySelector("#sharing_button") as HTMLElement;
+    button.click();
+    await vi.waitFor(() => expect(status(editor)).to.contain("not shared"));
+    expect(button.style.color).to.be.equal("");
+    expect(editor.shadowRoot?.querySelector("#explicit_permissions")).to.be.null;
+
+    // A memo group with no permissions granted is no sharing either.
+    editor.shadowRoot?.querySelector("#status")?.replaceChildren();
+    await editor.set_memo(
+      { id: 45, text: "# a memo", timestamp: 100, memogroup: { id: 20, name: "Friends" } },
+      true
+    );
+    button.click();
+    await vi.waitFor(() => expect(status(editor)).to.contain("not shared"));
+    expect(button.style.color).to.be.equal("");
+    expect(editor.shadowRoot?.querySelector("#explicit_permissions")).to.be.null;
+  });
+
+  it("should not copy a placeholder link for a memo that has not reached the server", () => {
+    stub_the_server();
+    const editor = make_editor();
+    editor.memoId = -17;
+    (editor.shadowRoot?.querySelector("#copy_url_button") as HTMLElement).click();
+    expect(editor.shadowRoot?.querySelector("#status")?.textContent ?? "").to.contain(
+      "Save the memo to the server"
+    );
+  });
+
+  it("shows the encryption state on one button and switches between encrypting and decrypting", async () => {
+    stub_the_server();
+    const password = "correct horse battery";
+    const encrypted = memo_encrypt("# a memo\n「secret」", password, 1700000000000);
+    const editor = make_editor();
+    (editor as unknown as { _password: string })._password = password;
+    await editor.set_memo({ id: 51, text: encrypted, timestamp: 100 }, true);
+
+    const button = editor.shadowRoot?.querySelector("#encryption_button") as HTMLElement;
+    const status = () => editor.shadowRoot?.querySelector("#status")?.textContent ?? "";
+    const source = () => (editor.shadowRoot?.querySelector("#source") as HTMLTextAreaElement).value;
+
+    // Encrypted text: closed padlock.
+    expect(button.getAttribute("src")).to.be.equal("/images/ic_lock_48px.svg");
+    expect(button.getAttribute("title")).to.contain("encrypted");
+
+    // First press decrypts; the text becomes clear and the icon opens.
+    button.click();
+    await vi.waitFor(() => expect(source()).to.contain("「secret」"));
+    expect(status()).to.contain("Memo decrypted");
+    expect(button.getAttribute("src")).to.be.equal("/images/ic_lock_open_48px.svg");
+
+    // Same button again encrypts the marked text back; the icon closes again.
+    button.click();
+    await vi.waitFor(() => expect(button.getAttribute("src")).to.be.equal("/images/ic_lock_48px.svg"));
+    expect(source()).not.to.contain("secret");
+    expect(status()).to.contain("Memo encrypted");
+  });
+
+  it("says decryption failed with a bad password and keeps the encrypted icon", async () => {
+    stub_the_server();
+    const encrypted = memo_encrypt("# a memo\n「secret」", "right password", 1700000000001);
+    const editor = make_editor();
+    (editor as unknown as { _password: string })._password = "wrong password";
+    await editor.set_memo({ id: 52, text: encrypted, timestamp: 100 }, true);
+
+    const button = editor.shadowRoot?.querySelector("#encryption_button") as HTMLElement;
+    const status = () => editor.shadowRoot?.querySelector("#status")?.textContent ?? "";
+    const source = () => (editor.shadowRoot?.querySelector("#source") as HTMLTextAreaElement).value;
+
+    button.click();
+    await vi.waitFor(() => expect(status()).to.contain("Decryption failed"));
+    expect(status()).to.contain("bad password");
+    expect(status()).to.contain("still encrypted");
+    expect(button.getAttribute("src")).to.be.equal("/images/ic_lock_48px.svg");
+    expect(source()).to.be.equal(encrypted);
+
+    // The wrong password was forgotten, so the next attempt can prompt for another one.
+    expect((editor as unknown as { _password?: string })._password).to.be.undefined;
+  });
+
+  it("says when there is nothing marked to encrypt", async () => {
+    stub_the_server();
+    const editor = make_editor();
+    editor.value = "# plain memo without secrets";
+    const button = editor.shadowRoot?.querySelector("#encryption_button") as HTMLElement;
+    await vi.waitFor(() =>
+      expect(button.getAttribute("src")).to.be.equal("/images/ic_lock_open_48px.svg")
+    );
+
+    button.click();
+    await vi.waitFor(() =>
+      expect(editor.shadowRoot?.querySelector("#status")?.textContent ?? "").to.contain(
+        "Nothing to encrypt"
+      )
+    );
+    expect(button.getAttribute("src")).to.be.equal("/images/ic_lock_open_48px.svg");
   });
 });

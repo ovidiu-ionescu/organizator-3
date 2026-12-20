@@ -11,7 +11,10 @@ test:
   npm run test
 
 # The same files the package puts in /var/www/organizator.ro/chat, for a machine that has the
-# frontend source. The chat service still has to be running (see Backend/Server).
+# frontend source. The chat service still has to be running (see Backend/Server). The local
+# instance on pillow wears the green memo background, like the other apps there; production
+# installs the blue favicon.svg the build produces.
 deploy-local: build
   mkdir -p {{www}}/chat
   cp -r dist/. {{www}}/chat/
+  cp dist/favicon-green.svg {{www}}/chat/favicon.svg

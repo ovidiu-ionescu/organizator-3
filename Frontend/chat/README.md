@@ -139,7 +139,7 @@ registered at `/chat/sw.js`, so its scope is `/chat/`. The memo worker keeps its
   notification while the page is closed, and it focuses an open chat (or opens `/chat/`) when a
   notification is chosen. The page uses `registration.showNotification` where `new Notification`
   is not allowed — Chrome on Android in particular.
-- The large icon is `notification-chat-icon.png`, the chat app's own icon (`favicon.svg`) in
+- The large icon is `notification-chat-icon.png`, the chat app's own PWA icon (`pwa-icon-192.png`) in
   colour. Android needs it: with only the status-bar badge set, the badge is not drawn. The
   small status-bar icon is `notification-tulip-badge.png`, the tulip from the memo app's
   `tulip-blue.svg` as a white silhouette on transparency, tinted by the platform. Their SVG
