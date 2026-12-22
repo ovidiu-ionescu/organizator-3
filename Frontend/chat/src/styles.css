@@ -188,6 +188,39 @@ textarea:focus-visible {
   line-height: 1;
 }
 
+.header-mute {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+}
+
+.header-mute .header-icon {
+  display: block;
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+.header-mute .mute-slash {
+  display: none;
+}
+
+.header-mute.muted {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.header-mute.muted .mute-slash {
+  display: inline;
+}
+
+.mute-state {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
 .app-menu-dialog {
   min-width: 16rem;
   padding: 0.75rem;

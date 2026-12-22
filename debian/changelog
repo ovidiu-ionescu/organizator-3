@@ -1,3 +1,9 @@
+organizator (0.1.82) UNRELEASED; urgency=medium
+
+  * added mute/unmute for chat notifications
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Tue, 22 Dec 2026 22:18:31 +0100
+
 organizator (0.1.81) UNRELEASED; urgency=medium
 
   * fix postgres warnings about missing transaction from journal 

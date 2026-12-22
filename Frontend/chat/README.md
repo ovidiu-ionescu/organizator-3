@@ -66,7 +66,9 @@ All endpoints require the session cookie and the `chat` role. Errors are JSON
 | `GET /chat/api/push/key` | — | `{publicKey}` — the VAPID key a browser subscribes with |
 | `PUT /chat/api/push/subscription` | `{endpoint, keys:{p256dh, auth}}` | `204`; the browser's subscription |
 | `DELETE /chat/api/push/subscription` | `{endpoint}` | `204`; removes the reader's own subscription |
-| `GET/PUT /chat/api/preferences` | `{method, frequency, email}` | the saved preference |
+| `GET/PUT /chat/api/preferences` | `{method, frequency, email}` | the saved preference, including `mutedUntil` (epoch ms or `null`); saving settings preserves an active mute |
+| `PUT /chat/api/mute` | `{minutes}` | mutes notifications until that many minutes from now, or adds them to the current mute’s end; answers the saved preference |
+| `DELETE /chat/api/mute` | — | clears the mute; answers the saved preference |
 
 A recipient's copy of a message names only their own receipt, and only a replied-to message they
 may read; the sender's copy names every recipient and its read times. The real-time copies are
@@ -122,6 +124,12 @@ is what lets the service skip a push while the reader is looking at the message.
   not point it at a remote server.
 - **Frequency** — `instant` or `off`. A daily digest is not implemented; the schema does not
   pretend otherwise.
+- **Mute** — the bell button in the header opens a mute dialog. A mute defaults to one hour;
+  choosing another duration, or pressing *Extend mute* while already muted, adds that time to
+  the current mute’s end. *Unmute* clears it immediately. The deadline is stored in
+  `chat_notification_prefs.muted_until`; `chat_push_targets` and `chat_email_targets` omit a
+  muted reader, and the open page’s fallback notification checks the deadline too. An expired
+  mute stops suppressing notifications without needing cleanup.
 
 ## Installable app and service worker
 
@@ -170,6 +178,7 @@ install it.
    psql -h localhost -U postgres -d organizator_prod -f Backend/Server/SQL/Updates/011_chat.sql
    psql -h localhost -U postgres -d organizator_prod -f Backend/Server/SQL/Updates/012_chat_favourites.sql
    psql -h localhost -U postgres -d organizator_prod -f Backend/Server/SQL/Updates/013_chat_push.sql
+   psql -h localhost -U postgres -d organizator_prod -f Backend/Server/SQL/Updates/016_chat_mute.sql
    ```
 2. Build and install. The debian package does all of this:
    ```bash

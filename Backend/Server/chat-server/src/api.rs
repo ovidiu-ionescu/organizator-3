@@ -478,8 +478,46 @@ pub async fn put_preferences(
         method: form.method,
         frequency: form.frequency,
         email: email_address,
+        muted_until: None,
     };
     let saved = store::save_preferences(&client, user.id(), &preferences).await?;
+    Ok(Json(saved).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MuteForm {
+    /// Minutes to add: the initial mute defaults to 60 in the page, and asking again while
+    /// muted extends the existing end.
+    pub minutes: i64,
+}
+
+const MAX_MUTE_MINUTES: i64 = 365 * 24 * 60;
+
+pub async fn put_mute(
+    State(_state): State<Arc<AppState>>,
+    axum::Extension(user): axum::Extension<User>,
+    DbConn(client): DbConn,
+    Json(form): Json<MuteForm>,
+) -> Result<Response, ChatError> {
+    require_chat(&user)?;
+    if !(1..=MAX_MUTE_MINUTES).contains(&form.minutes) {
+        return Err(ChatError::bad_request(
+            "a mute must last between one minute and one year",
+        ));
+    }
+    let minutes = i32::try_from(form.minutes)
+        .map_err(|_| ChatError::bad_request("that mute duration is too long"))?;
+    let saved = store::mute_notifications(&client, user.id(), minutes).await?;
+    Ok(Json(saved).into_response())
+}
+
+pub async fn delete_mute(
+    State(_state): State<Arc<AppState>>,
+    axum::Extension(user): axum::Extension<User>,
+    DbConn(client): DbConn,
+) -> Result<Response, ChatError> {
+    require_chat(&user)?;
+    let saved = store::unmute_notifications(&client, user.id()).await?;
     Ok(Json(saved).into_response())
 }
 

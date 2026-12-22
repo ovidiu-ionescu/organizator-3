@@ -10,11 +10,13 @@ import {
   fetch_push_key,
   forget_push_subscription,
   mark_read,
+  mute_notifications,
   remove_reaction,
   save_preferences,
   save_push_subscription,
   send_message,
   set_favourite,
+  unmute_notifications,
   upload_attachment,
 } from "./api";
 import { open_app_menu } from "./app-menu";
@@ -24,6 +26,8 @@ import type { SendRequest } from "./components/compose-box";
 import { ChatContacts } from "./components/contact-list";
 import type { ContactMode } from "./components/contact-list";
 import { ChatMessageItem } from "./components/message-item";
+import { MuteDialog, format_muted_until } from "./components/mute-dialog";
+import type { MuteRequest } from "./components/mute-dialog";
 import { SettingsPanel } from "./components/settings-panel";
 import type { PreferencesRequest } from "./components/settings-panel";
 import { button, el } from "./dom";
@@ -44,6 +48,7 @@ declare global {
     "chat-compose": ChatCompose;
     "chat-contacts": ChatContacts;
     "chat-message-item": ChatMessageItem;
+    "chat-mute": MuteDialog;
     "chat-settings": SettingsPanel;
   }
 }
@@ -56,6 +61,7 @@ const DEFAULT_PREFERENCES: Preferences = {
   method: "web",
   frequency: "instant",
   email: null,
+  mutedUntil: null,
 };
 
 export async function start(root: HTMLElement): Promise<void> {
@@ -101,10 +107,13 @@ class ChatApplication {
   private ever_connected = false;
   private read_timer: number | null = null;
   private search_timer: number | null = null;
+  private mute_timer: number | null = null;
 
   private readonly contacts_list: ChatContacts;
   private readonly compose: ChatCompose;
   private readonly settings: SettingsPanel;
+  private readonly mute_dialog: MuteDialog;
+  private readonly mute_button: HTMLButtonElement;
   private readonly message_list: HTMLElement;
   private readonly load_more: HTMLButtonElement;
   private readonly status_line: HTMLElement;
@@ -132,12 +141,17 @@ class ChatApplication {
     search_icon.src = "/images/ic_search_48px.svg";
     search_icon.alt = "";
     this.filters_button.append(search_icon);
+    this.mute_button = button("", "button header-mute");
+    this.mute_button.setAttribute("aria-haspopup", "dialog");
+    this.mute_button.append(mute_icon());
+    this.mute_button.setAttribute("aria-label", "Mute notifications");
+    this.mute_button.title = "Mute notifications";
     const settings_button = button("Notifications", "button settings-open");
     const menu_button = button("⋮", "button menu-open");
     menu_button.setAttribute("aria-label", "More");
     menu_button.setAttribute("aria-haspopup", "dialog");
     const actions = el("div", "header-actions");
-    actions.append(this.filters_button, settings_button, menu_button);
+    actions.append(this.filters_button, this.mute_button, settings_button, menu_button);
     header.append(
       el("h1", "chat-title", "Chat"),
       this.connection_line,
@@ -188,6 +202,7 @@ class ChatApplication {
     this.compose = document.createElement("chat-compose");
     this.compose.selfName = self_name;
     this.settings = document.createElement("chat-settings");
+    this.mute_dialog = document.createElement("chat-mute");
 
     const conversation = el("section", "conversation");
     conversation.setAttribute("aria-label", "Messages");
@@ -197,7 +212,7 @@ class ChatApplication {
 
     const main = el("div", "chat-main");
     main.append(this.contacts_list, conversation);
-    shell.append(header, this.toolbar, this.status_line, main, this.settings);
+    shell.append(header, this.toolbar, this.status_line, main, this.settings, this.mute_dialog);
     root.replaceChildren(shell);
 
     this.wire(settings_button, menu_button);
@@ -216,7 +231,7 @@ class ChatApplication {
         : "all";
       this.contacts_list.contacts_now = contacts;
       this.contacts_list.contact_mode = this.contacts_mode;
-      this.settings.preferences = preferences;
+      this.apply_preferences(preferences);
       this.compose.contacts = contacts;
       this.compose.favouritesOnly = this.contacts_mode === "favourites";
       this.fill_selects();
@@ -268,6 +283,14 @@ class ChatApplication {
     menu_button: HTMLButtonElement,
   ): void {
     settings_button.addEventListener("click", () => this.settings.open());
+    this.mute_button.addEventListener("click", () => this.mute_dialog.open());
+    this.mute_dialog.addEventListener("mute-notifications", (event) => {
+      const { minutes } = (event as CustomEvent<MuteRequest>).detail;
+      void this.mute_for(minutes);
+    });
+    this.mute_dialog.addEventListener("unmute-notifications", () => {
+      void this.unmute_now();
+    });
     menu_button.addEventListener("click", () => open_app_menu());
     this.filters_button.addEventListener("click", () => {
       const open = this.toolbar.classList.toggle("open");
@@ -536,8 +559,7 @@ class ChatApplication {
         request.frequency,
         request.email,
       );
-      this.preferences = saved;
-      this.settings.preferences = saved;
+      this.apply_preferences(saved);
       this.settings.close();
       this.show_status("Notification preferences saved.", false);
       if (saved.method === "web" && saved.frequency === "instant") {
@@ -692,7 +714,87 @@ class ChatApplication {
     }
   }
 
+  private is_muted(): boolean {
+    const until = this.preferences.mutedUntil;
+    return until !== null && until > Date.now();
+  }
+
+  private apply_preferences(preferences: Preferences): void {
+    this.preferences = preferences;
+    this.settings.preferences = preferences;
+    this.mute_dialog.mutedUntil = preferences.mutedUntil;
+    this.update_mute_button();
+    this.schedule_mute_expiry();
+  }
+
+  private update_mute_button(): void {
+    const muted = this.is_muted();
+    this.mute_button.classList.toggle("muted", muted);
+    const label = muted
+      ? `Notifications muted until ${format_muted_until(this.preferences.mutedUntil!)}`
+      : "Mute notifications";
+    this.mute_button.setAttribute("aria-label", label);
+    this.mute_button.title = label;
+  }
+
+  private schedule_mute_expiry(): void {
+    if (this.mute_timer !== null) {
+      window.clearTimeout(this.mute_timer);
+      this.mute_timer = null;
+    }
+    const until = this.preferences.mutedUntil;
+    if (until === null || until <= Date.now()) return;
+    // setTimeout is limited to a signed 32-bit delay; a longer mute asks again when the timer
+    // fires, still muted, and the icon changes at the real expiry.
+    const delay = Math.min(until - Date.now(), 2_147_483_647);
+    this.mute_timer = window.setTimeout(() => {
+      this.mute_timer = null;
+      this.update_mute_button();
+      this.mute_dialog.mutedUntil = this.preferences.mutedUntil;
+      this.schedule_mute_expiry();
+    }, delay);
+  }
+
+  private async mute_for(minutes: number): Promise<void> {
+    this.mute_dialog.set_busy(true);
+    try {
+      const saved = await mute_notifications(minutes);
+      this.apply_preferences(saved);
+      this.mute_dialog.close();
+      const until = saved.mutedUntil;
+      this.show_status(
+        until === null
+          ? "Notifications muted."
+          : `Notifications muted until ${format_muted_until(until)}.`,
+        false,
+      );
+    } catch (error) {
+      const message =
+        error instanceof ApiError ? error.message : "Could not mute notifications.";
+      this.mute_dialog.show_status(message, true);
+    } finally {
+      this.mute_dialog.set_busy(false);
+    }
+  }
+
+  private async unmute_now(): Promise<void> {
+    this.mute_dialog.set_busy(true);
+    try {
+      const saved = await unmute_notifications();
+      this.apply_preferences(saved);
+      this.mute_dialog.close();
+      this.show_status("Notifications unmuted.", false);
+    } catch (error) {
+      const message =
+        error instanceof ApiError ? error.message : "Could not unmute notifications.";
+      this.mute_dialog.show_status(message, true);
+    } finally {
+      this.mute_dialog.set_busy(false);
+    }
+  }
+
   private show_notification(message: ChatMessage): void {
+    if (this.is_muted()) return;
     if (this.push_active) return;
     if (this.preferences.frequency === "off") return;
     if (this.preferences.method !== "web") return;
@@ -907,6 +1009,33 @@ class ChatApplication {
       error instanceof Error ? error.message : "Could not reach the chat service.";
     show_boot_error(this.root, message);
   }
+}
+
+/** A bell, with a slash drawn over it while notifications are muted. */
+function mute_icon(): SVGSVGElement {
+  const namespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(namespace, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.classList.add("header-icon");
+  const outline = (d: string, className = ""): SVGPathElement => {
+    const path = document.createElementNS(namespace, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "2");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    if (className !== "") path.classList.add(className);
+    return path;
+  };
+  svg.append(
+    outline("M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"),
+    outline("M13.73 21a2 2 0 0 1-3.46 0"),
+    outline("M3 3l18 18", "mute-slash"),
+  );
+  return svg;
 }
 
 function labelled(text: string, control: HTMLElement): HTMLElement {

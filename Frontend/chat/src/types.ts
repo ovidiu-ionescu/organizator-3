@@ -63,6 +63,8 @@ export interface Preferences {
   method: NotificationMethod;
   frequency: NotificationFrequency;
   email: string | null;
+  /** Epoch milliseconds when the mute ends, or null when notifications are not muted. */
+  mutedUntil: number | null;
 }
 
 export type ServerEvent =

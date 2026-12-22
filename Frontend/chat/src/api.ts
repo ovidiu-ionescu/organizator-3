@@ -193,6 +193,20 @@ export async function save_preferences(
   });
 }
 
+/** Mute notifications for `minutes`, adding to the current mute when it is still active. */
+export async function mute_notifications(minutes: number): Promise<Preferences> {
+  return json<Preferences>("/chat/api/mute", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ minutes }),
+  });
+}
+
+/** End a mute immediately. */
+export async function unmute_notifications(): Promise<Preferences> {
+  return json<Preferences>("/chat/api/mute", { method: "DELETE" });
+}
+
 /** The image or file the attachment row points at. Same-origin, so the cookie rides along. */
 export function media_url(id: string): string {
   return `/chat/api/media/${encodeURIComponent(id)}`;

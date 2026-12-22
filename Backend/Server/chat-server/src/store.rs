@@ -5,6 +5,7 @@
 
 use deadpool_postgres::Client;
 use serde::{Deserialize, Serialize};
+use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::db::in_session;
@@ -120,6 +121,8 @@ pub struct NotificationPreferences {
     pub method: String,
     pub frequency: String,
     pub email: Option<String>,
+    /// End of the mute in epoch milliseconds, or `None` when notifications are not muted.
+    pub muted_until: Option<i64>,
 }
 
 impl Default for NotificationPreferences {
@@ -128,6 +131,7 @@ impl Default for NotificationPreferences {
             method: "web".to_string(),
             frequency: "instant".to_string(),
             email: None,
+            muted_until: None,
         }
     }
 }
@@ -752,25 +756,30 @@ pub async fn media(
     .await
 }
 
+fn notification_preferences_from_row(row: Row) -> NotificationPreferences {
+    NotificationPreferences {
+        method: row.get(0),
+        frequency: row.get(1),
+        email: row.get(2),
+        muted_until: row.get(3),
+    }
+}
+
+const PREFERENCES_SELECT: &str = "SELECT method, frequency, email,
+       (EXTRACT(EPOCH FROM muted_until) * 1000)::bigint
+  FROM chat_notification_prefs
+ WHERE user_id = $1";
+
 pub async fn preferences(
     client: &Client,
     requester: &str,
 ) -> Result<NotificationPreferences, ChatError> {
     in_session(client, requester, |requester_id| async move {
         let row = client
-            .query_opt(
-                "SELECT method, frequency, email
-                   FROM chat_notification_prefs
-                  WHERE user_id = $1",
-                &[&requester_id],
-            )
+            .query_opt(PREFERENCES_SELECT, &[&requester_id])
             .await?;
         Ok(row
-            .map(|row| NotificationPreferences {
-                method: row.get(0),
-                frequency: row.get(1),
-                email: row.get(2),
-            })
+            .map(notification_preferences_from_row)
             .unwrap_or_default())
     })
     .await
@@ -782,15 +791,19 @@ pub async fn save_preferences(
     preferences: &NotificationPreferences,
 ) -> Result<NotificationPreferences, ChatError> {
     in_session(client, requester, move |requester_id| async move {
-        client
-            .execute(
+        // RETURNING, rather than handing back what was sent: the mute is not part of the
+        // settings form and must survive a save of the method, frequency and address.
+        let row = client
+            .query_one(
                 "INSERT INTO chat_notification_prefs (user_id, method, frequency, email)
                  VALUES ($1, $2, $3, $4)
                  ON CONFLICT (user_id) DO UPDATE
                     SET method = EXCLUDED.method,
                         frequency = EXCLUDED.frequency,
                         email = EXCLUDED.email,
-                        updated_at = CURRENT_TIMESTAMP",
+                        updated_at = CURRENT_TIMESTAMP
+                 RETURNING method, frequency, email,
+                       (EXTRACT(EPOCH FROM muted_until) * 1000)::bigint",
                 &[
                     &requester_id,
                     &preferences.method,
@@ -799,7 +812,59 @@ pub async fn save_preferences(
                 ],
             )
             .await?;
-        Ok(preferences.clone())
+        Ok(notification_preferences_from_row(row))
+    })
+    .await
+}
+
+/// Mute notifications for `minutes`, counting from the current mute's end when it is still in
+/// the future, so choosing a longer duration extends the mute rather than shortening it.
+pub async fn mute_notifications(
+    client: &Client,
+    requester: &str,
+    minutes: i32,
+) -> Result<NotificationPreferences, ChatError> {
+    in_session(client, requester, move |requester_id| async move {
+        let row = client
+            .query_one(
+                "INSERT INTO chat_notification_prefs (user_id, muted_until)
+                 VALUES ($1, CURRENT_TIMESTAMP + make_interval(mins => $2::integer))
+                 ON CONFLICT (user_id) DO UPDATE
+                    SET muted_until = GREATEST(
+                            COALESCE(chat_notification_prefs.muted_until, CURRENT_TIMESTAMP),
+                            CURRENT_TIMESTAMP
+                        ) + make_interval(mins => $2::integer),
+                        updated_at = CURRENT_TIMESTAMP
+                 RETURNING method, frequency, email,
+                       (EXTRACT(EPOCH FROM muted_until) * 1000)::bigint",
+                &[&requester_id, &minutes],
+            )
+            .await?;
+        Ok(notification_preferences_from_row(row))
+    })
+    .await
+}
+
+pub async fn unmute_notifications(
+    client: &Client,
+    requester: &str,
+) -> Result<NotificationPreferences, ChatError> {
+    in_session(client, requester, |requester_id| async move {
+        client
+            .execute(
+                "UPDATE chat_notification_prefs
+                    SET muted_until = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                  WHERE user_id = $1",
+                &[&requester_id],
+            )
+            .await?;
+        let row = client
+            .query_opt(PREFERENCES_SELECT, &[&requester_id])
+            .await?;
+        Ok(row
+            .map(notification_preferences_from_row)
+            .unwrap_or_default())
     })
     .await
 }

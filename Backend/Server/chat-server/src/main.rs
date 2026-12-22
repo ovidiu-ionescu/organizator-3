@@ -152,6 +152,7 @@ async fn main() {
             "/preferences",
             get(api::get_preferences).put(api::put_preferences),
         )
+        .route("/mute", put(api::put_mute).delete(api::delete_mute))
         .route("/ws", get(ws_handler))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
