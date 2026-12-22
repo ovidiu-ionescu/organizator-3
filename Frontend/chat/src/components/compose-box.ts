@@ -64,7 +64,14 @@ export class ChatCompose extends HTMLElement {
     this.picker = el("div", "contact-picker");
     this.picker.hidden = true;
     this.picker_button.setAttribute("aria-expanded", "false");
-    to_row.append(el("span", "compose-label", "To"), this.chips, this.picker_button);
+    this.preview_button = button("Preview", "compose-preview-toggle");
+    this.preview_button.setAttribute("aria-expanded", "false");
+    to_row.append(
+      el("span", "compose-label", "To"),
+      this.chips,
+      this.picker_button,
+      this.preview_button,
+    );
     // The reply banner was created above but never attached, which is why choosing Reply moved
     // the focus and showed nothing. It belongs at the top of the form, above the recipients.
     this.form.append(this.reply_area, to_row, this.picker);
@@ -91,8 +98,6 @@ export class ChatCompose extends HTMLElement {
 
     this.file_list = el("ul", "compose-files");
     const attach_row = el("div", "compose-attach");
-    this.preview_button = button("Preview", "compose-preview-toggle");
-    this.preview_button.setAttribute("aria-expanded", "false");
 
     // The inputs have to be in the document: a label pointing at a detached input has no
     // control to open. They are visually hidden and opened by a normal button, so the controls
@@ -116,20 +121,14 @@ export class ChatCompose extends HTMLElement {
     this.gallery_input.multiple = true;
     this.gallery_input.className = "visually-hidden";
 
-    const attach_button = button("Attach files", "button compose-attach-label");
-    const camera_button = button(
-      "Take photo",
-      "button compose-attach-label compose-camera",
-    );
-    const gallery_button = button(
-      "Choose photo",
-      "button compose-attach-label",
-    );
+    const attach_button = attach_icon_button("Attach files", PAPERCLIP_PATH);
+    const camera_button = attach_icon_button("Take photo", CAMERA_PATH, "compose-camera");
+    const gallery_button = attach_icon_button("Choose photo", IMAGE_PATH);
     attach_button.addEventListener("click", () => this.file_input.click());
     camera_button.addEventListener("click", () => this.camera_input.click());
     gallery_button.addEventListener("click", () => this.gallery_input.click());
 
-    const invite_button = button("Video call invite", "button compose-attach-label");
+    const invite_button = attach_icon_button("Video call invite", VIDEO_PATH);
     invite_button.addEventListener("click", () => {
       const invite = videocall_invite(crypto.randomUUID(), window.location.origin);
       insert_text(this.body, invite);
@@ -144,7 +143,6 @@ export class ChatCompose extends HTMLElement {
       camera_button,
       gallery_button,
       invite_button,
-      this.preview_button,
     );
     this.form.append(attach_row, this.file_list);
 
@@ -548,6 +546,47 @@ function insert_text(textarea: HTMLTextAreaElement, text: string): void {
   textarea.selectionStart = start;
   textarea.selectionEnd = start + text.length;
   textarea.dispatchEvent(new Event("input"));
+}
+
+// The icons on the attachment row: 24-unit outlines, drawn in currentColor so they take the
+// button's colour in either theme.
+const PAPERCLIP_PATH =
+  "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48";
+const CAMERA_PATH =
+  "M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2zM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0z";
+const IMAGE_PATH =
+  "M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM21 15l-5-5L5 21";
+const VIDEO_PATH =
+  "M23 7l-7 5 7 5V7zM14 5H3a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2z";
+
+/** A square icon button with its wording kept for assistive technology and as a tooltip. */
+function attach_icon_button(
+  label: string,
+  path: string,
+  extra_class = "",
+): HTMLButtonElement {
+  const control = button(
+    "",
+    `button compose-attach-label${extra_class === "" ? "" : ` ${extra_class}`}`,
+  );
+  control.setAttribute("aria-label", label);
+  control.title = label;
+  const namespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(namespace, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.classList.add("compose-attach-icon");
+  const outline = document.createElementNS(namespace, "path");
+  outline.setAttribute("d", path);
+  outline.setAttribute("fill", "none");
+  outline.setAttribute("stroke", "currentColor");
+  outline.setAttribute("stroke-width", "2");
+  outline.setAttribute("stroke-linecap", "round");
+  outline.setAttribute("stroke-linejoin", "round");
+  svg.append(outline);
+  control.append(svg);
+  return control;
 }
 
 /** The arrow drawn inside the send button; inline so it takes the button's colour. */

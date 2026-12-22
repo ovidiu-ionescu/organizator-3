@@ -1060,16 +1060,28 @@ textarea:focus-visible {
 
 .compose-attach {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 0.4rem;
 }
 
+/* The attachment buttons are icons so the whole row fits on one line on a phone. Their names
+   stay on the button as aria-label and title. */
 .compose-attach-label {
   display: inline-flex;
   align-items: center;
-  font-size: 0.8rem;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border-radius: 999px;
   cursor: pointer;
+}
+
+.compose-attach-icon {
+  width: 1.15rem;
+  height: 1.15rem;
 }
 
 /* Taking a photo is a phone action; a desktop click would only open a file dialog under a
@@ -1085,6 +1097,10 @@ textarea:focus-visible {
 }
 
 .compose-preview-toggle {
+  /* The send button and the gap beside the textarea sit to its right; keep this button's right
+     edge over the textarea's, not over the send arrow. */
+  margin-left: auto;
+  margin-right: calc(2.5rem + 0.5rem);
   padding: 0.1rem 0.45rem;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -1167,6 +1183,12 @@ textarea:focus-visible {
   gap: 0.15rem;
 }
 
+/* Empty rows take no height and, as flex children, no gap either. */
+.compose-files:empty,
+.compose-status:empty {
+  display: none;
+}
+
 .compose-file {
   display: flex;
   align-items: center;
@@ -1179,7 +1201,6 @@ textarea:focus-visible {
 }
 
 .compose-status {
-  min-height: 1rem;
   margin: 0;
   font-size: 0.8rem;
   color: var(--muted);
