@@ -108,6 +108,8 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<R, Error>>,
 {
+    // the pre_begin is there to prevent the 
+    let pre_begin_statement = client.prepare_cached("BEGIN").await?;
     let rollback_statement = client.prepare_cached("ROLLBACK").await?;
     let begin_statement = client.prepare_cached("BEGIN").await?;
     let set_user = client
@@ -118,14 +120,16 @@ where
     let set_user_params: &[&(dyn ToSql + Sync)] = &[&username];
 
     // Creation order is what fixes the server-side execution order:
-    // rollback → begin → set_current_user → <caller's stmt> → commit
+    // pre_begin → rollback → begin → set_current_user → <caller's stmt> → commit
+    let pre_begin_future = client.execute(&pre_begin_statement, &[]);
     let rollback_future = client.execute(&rollback_statement, &[]);
     let begin_future = client.execute(&begin_statement, &[]);
     let set_user_future = client.query_one(&set_user, set_user_params);
     let stmt_future = make_stmt_future();
     let commit_future = client.execute(&commit_statement, &[]);
 
-    let (_r, _b, u, result, _c) = try_join!(
+    let (_p, _r, _b, u, result, _c) = try_join!(
+        pre_begin_future,
         rollback_future,
         begin_future,
         set_user_future,
