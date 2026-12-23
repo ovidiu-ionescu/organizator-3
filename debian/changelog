@@ -1,3 +1,9 @@
+organizator (0.1.83) UNRELEASED; urgency=medium
+
+  * chat scrolls to the bottom after expanding images 
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Wed, 23 Dec 2026 23:14:28 +0100
+
 organizator (0.1.82) UNRELEASED; urgency=medium
 
   * added mute/unmute for chat notifications

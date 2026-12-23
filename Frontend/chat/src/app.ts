@@ -39,7 +39,7 @@ import { shared_id_from_url, take_shared_files } from "./share-target";
 import { log_error, log_info, log_warn } from "./log";
 import { load_markdown } from "./markdown";
 import { NOTIFICATION_BADGE, NOTIFICATION_ICON } from "./notification-assets";
-import { mark_own_read, reacted_with, unread_ids, upsert_message } from "./state";
+import { first_unread_id, mark_own_read, reacted_with, unread_ids, upsert_message } from "./state";
 import type { ChatMessage, Contact, Preferences, ServerEvent } from "./types";
 import { ChatSocket, socket_url } from "./ws";
 
@@ -108,6 +108,7 @@ class ChatApplication {
   private read_timer: number | null = null;
   private search_timer: number | null = null;
   private mute_timer: number | null = null;
+  private opening_scroll_cancel: (() => void) | null = null;
 
   private readonly contacts_list: ChatContacts;
   private readonly compose: ChatCompose;
@@ -242,7 +243,7 @@ class ChatApplication {
       return;
     }
 
-    await this.load_messages();
+    await this.load_messages(undefined, true);
     await this.attach_shared_files();
     this.connect_socket();
     log_info("chat ready", { user: this.self_name, contacts: this.contacts.length });
@@ -430,8 +431,12 @@ class ChatApplication {
     });
   }
 
-  private async load_messages(before_id?: number): Promise<void> {
+  private async load_messages(
+    before_id?: number,
+    focus_unread = false,
+  ): Promise<void> {
     this.show_status("Loading…", false);
+    if (!focus_unread) this.cancel_opening_scroll();
     try {
       const fetched = await fetch_messages(this.filters, before_id);
       if (before_id === undefined) {
@@ -446,10 +451,79 @@ class ChatApplication {
       this.render_messages(before_id === undefined ? "bottom" : "anchor");
       this.load_more.hidden = fetched.length < HISTORY_PAGE;
       this.show_status("", false);
+      if (focus_unread && before_id === undefined) {
+        this.settle_opening_scroll(first_unread_id(this.messages, this.self_name));
+      }
       this.schedule_read();
     } catch (error) {
       this.handle_api_error(error, "Could not load the messages.");
     }
+  }
+
+  private cancel_opening_scroll(): void {
+    this.opening_scroll_cancel?.();
+  }
+
+  /**
+   * Put the opening view on the oldest unread message, or at the bottom when there is none,
+   * and keep it there while the list changes height after its first paint — lazy images,
+   * wrapped attachments and the read receipts are all laid out after the first scroll. The
+   * first wheel, touch or key press hands the position back to the reader.
+   */
+  private settle_opening_scroll(first_unread: number | null): void {
+    this.cancel_opening_scroll();
+    const list = this.message_list;
+    let active = true;
+
+    const apply = () => {
+      if (!active) return;
+      if (first_unread !== null) {
+        const item = list.querySelector<HTMLElement>(
+          `chat-message-item[data-message-id="${first_unread}"]`,
+        );
+        if (item !== null) {
+          item.scrollIntoView({ block: "start" });
+          return;
+        }
+      }
+      list.scrollTop = list.scrollHeight;
+    };
+    const settle = () => {
+      apply();
+      window.requestAnimationFrame(apply);
+    };
+
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(settle);
+    let timer: number | null = null;
+    const cancel = () => {
+      if (!active) return;
+      active = false;
+      observer?.disconnect();
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener("wheel", cancel);
+      window.removeEventListener("touchstart", cancel);
+      window.removeEventListener("keydown", cancel);
+      list.removeEventListener("pointerdown", cancel);
+      list.removeEventListener("load", settle, true);
+      list.removeEventListener("error", settle, true);
+      this.opening_scroll_cancel = null;
+    };
+    this.opening_scroll_cancel = cancel;
+    window.addEventListener("wheel", cancel, { passive: true });
+    window.addEventListener("touchstart", cancel, { passive: true });
+    window.addEventListener("keydown", cancel);
+    list.addEventListener("pointerdown", cancel, { passive: true });
+    list.addEventListener("load", settle, true);
+    list.addEventListener("error", settle, true);
+    timer = window.setTimeout(cancel, 15_000);
+    if (observer !== null) {
+      observer.observe(list);
+      for (const item of Array.from(list.querySelectorAll("chat-message-item"))) {
+        observer.observe(item);
+      }
+    }
+    settle();
   }
 
   private async send(request: SendRequest): Promise<void> {

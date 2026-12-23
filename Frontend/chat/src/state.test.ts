@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  first_unread_id,
   mark_own_read,
   reacted_with,
   read_summary,
@@ -68,6 +69,51 @@ describe("unread_ids", () => {
       }),
     ];
     expect(unread_ids(messages, "alice")).toEqual([]);
+  });
+});
+
+describe("first_unread_id", () => {
+  it("picks the oldest unread message, which is first in reading order", () => {
+    const messages = [
+      message({
+        id: 5,
+        sender: { id: 2, name: "bob" },
+        recipients: [{ id: 1, name: "alice", readAt: null }],
+      }),
+      message({
+        id: 4,
+        sender: { id: 2, name: "bob" },
+        recipients: [{ id: 1, name: "alice", readAt: 7 }],
+      }),
+      message({
+        id: 3,
+        sender: { id: 2, name: "bob" },
+        recipients: [{ id: 1, name: "alice", readAt: null }],
+      }),
+    ];
+    expect(first_unread_id(messages, "alice")).toBe(3);
+  });
+
+  it("answers null when everything has been read", () => {
+    const messages = [
+      message({
+        id: 5,
+        sender: { id: 2, name: "bob" },
+        recipients: [{ id: 1, name: "alice", readAt: 7 }],
+      }),
+    ];
+    expect(first_unread_id(messages, "alice")).toBeNull();
+  });
+
+  it("does not count the reader's own messages waiting on somebody else", () => {
+    const messages = [
+      message({
+        id: 6,
+        sender: { id: 1, name: "alice" },
+        recipients: [{ id: 2, name: "bob", readAt: null }],
+      }),
+    ];
+    expect(first_unread_id(messages, "alice")).toBeNull();
   });
 });
 

@@ -26,6 +26,18 @@ export function unread_ids(messages: ChatMessage[], selfName: string): number[] 
 }
 
 /**
+ * The first unread message in reading order — the oldest one the reader has not seen yet.
+ * `messages` is newest first, so that is the last id `unread_ids` names.
+ */
+export function first_unread_id(
+  messages: ChatMessage[],
+  selfName: string,
+): number | null {
+  const unread = unread_ids(messages, selfName);
+  return unread.length === 0 ? null : unread[unread.length - 1]!;
+}
+
+/**
  * Mark the reader's own receipt locally, so the badge clears before the server's broadcast
  * comes back. Returns the messages and the ids that actually changed.
  */
