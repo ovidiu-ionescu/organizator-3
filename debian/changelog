@@ -1,3 +1,16 @@
+organizator (0.1.85) UNRELEASED; urgency=medium
+
+  * corrected preview aspect in videocall 
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Fri, 25 Dec 2026 22:33:23 +0100
+
+organizator (0.1.84) UNRELEASED; urgency=medium
+
+  * modified screen usage in videocall 
+  * updated crate versions to latest in the backend
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Fri, 25 Dec 2026 21:59:05 +0100
+
 organizator (0.1.83) UNRELEASED; urgency=medium
 
   * chat scrolls to the bottom after expanding images 

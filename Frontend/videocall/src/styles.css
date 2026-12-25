@@ -432,6 +432,15 @@ input {
   box-shadow: var(--shadow);
 }
 
+/* The preview follows the screen's orientation: a portrait phone gets a portrait preview, like
+   the self-view in WhatsApp, rather than a landscape box on a tall screen. */
+@media (orientation: portrait) {
+  .video-tile.video-local {
+    width: clamp(6rem, 22%, 9rem);
+    aspect-ratio: 9 / 16;
+  }
+}
+
 .video-local .video-tile-bar {
   padding: 0.9rem 0.45rem 0.35rem;
 }
@@ -883,7 +892,7 @@ vc-chat-panel {
   .video-tile.video-local {
     right: 0.5rem;
     bottom: 0.5rem;
-    width: clamp(6.5rem, 30%, 9rem);
+    width: clamp(6rem, 26%, 8.5rem);
   }
 
   .control-text {
