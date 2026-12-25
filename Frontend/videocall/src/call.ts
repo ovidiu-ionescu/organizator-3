@@ -4,6 +4,7 @@ import type { ParticipantView } from "./components/participant-list";
 import { VideoTile } from "./components/video-tile";
 import { fetch_me, go_to_login } from "./auth";
 import { log_debug, log_info, log_warn } from "./log";
+import { grid_shape } from "./layout";
 import { acquire_media, set_track_enabled, stop_stream, track_for } from "./media";
 import type { ServerMessage } from "./protocol";
 import type { Quality } from "./quality";
@@ -66,6 +67,7 @@ export class CallSession {
   private reconnect_timer: number | null = null;
   private reconnect_attempts = 0;
   private banner_timer: number | null = null;
+  private grid_observer: ResizeObserver | null = null;
 
   constructor(private readonly options: CallSessionOptions) {
     this.share_link = share_url(options.room_id, window.location.origin);
@@ -78,6 +80,10 @@ export class CallSession {
     });
     navigator.mediaDevices?.addEventListener("devicechange", this.devices_changed);
     this.view.local_tile.show_quality = false;
+    if (typeof ResizeObserver !== "undefined") {
+      this.grid_observer = new ResizeObserver(() => this.layout_tiles());
+      this.grid_observer.observe(this.view.video_grid);
+    }
     this.view.chat.addEventListener("chat-submit", (event) => {
       this.send_chat((event as CustomEvent<string>).detail);
     });
@@ -678,6 +684,7 @@ export class CallSession {
     if (stream !== undefined) tile.stream = stream;
     this.remote_tiles.set(peer_id, tile);
     this.view.video_grid.append(tile);
+    this.layout_tiles();
     this.update_waiting();
   }
 
@@ -688,7 +695,20 @@ export class CallSession {
       this.remote_tiles.delete(peer_id);
     }
     this.remote_streams.delete(peer_id);
+    this.layout_tiles();
     this.update_waiting();
+  }
+
+  /**
+   * Give the remote tiles rows and columns that divide the video area between them. The grid
+   * fills the stage; only the local preview sits outside it, over its lower right corner.
+   */
+  private layout_tiles(): void {
+    const grid = this.view.video_grid;
+    const rect = grid.getBoundingClientRect();
+    const { columns, rows } = grid_shape(this.remote_tiles.size, rect.width, rect.height);
+    grid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+    grid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
   }
 
   private render_participants(): void {
@@ -816,6 +836,8 @@ export class CallSession {
     navigator.mediaDevices?.removeEventListener("devicechange", this.devices_changed);
     this.clear_reconnect_timer();
     if (this.banner_timer !== null) window.clearTimeout(this.banner_timer);
+    this.grid_observer?.disconnect();
+    this.grid_observer = null;
     this.signaling?.close();
     this.signaling = null;
     this.mesh?.close();

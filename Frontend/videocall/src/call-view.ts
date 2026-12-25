@@ -100,9 +100,9 @@ export function create_call_view(
   video_area.setAttribute("aria-label", "Participants' video");
   const video_grid = el("div", "video-grid");
   const local_tile = new VideoTile();
+  local_tile.classList.add("video-local");
   local_tile.label = `${display_name} (you)`;
   local_tile.preview_muted = true;
-  video_grid.append(local_tile);
 
   const waiting = el(
     "p",
@@ -110,7 +110,7 @@ export function create_call_view(
     "Waiting for others. Share the room link to invite them.",
   );
   waiting.hidden = true;
-  video_area.append(video_grid, waiting);
+  video_area.append(video_grid, waiting, local_tile);
 
   const side = el("aside", "side-panel");
   const roster_section = el("section", "roster");
