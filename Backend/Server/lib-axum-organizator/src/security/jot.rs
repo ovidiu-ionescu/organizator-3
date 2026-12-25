@@ -2,11 +2,12 @@ use std::fmt::{Display, Formatter};
 
 use crate::app_error::AppError;
 use crate::security::security_settings::SecurityConfig;
-use argon2::password_hash::rand_core::OsRng;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::SigningKey;
 use ed25519_dalek::pkcs8::EncodePrivateKey;
+use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
+use getrandom::{SysRng, rand_core::UnwrapErr};
 use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode, get_current_timestamp,
 };
@@ -112,11 +113,13 @@ pub struct PublicKeyResponse {
 impl Jot {
     pub fn autogenerate(security_config: &SecurityConfig) -> Result<Jot, AppError> {
         info!("Generating new keypair");
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let document = signing_key
-            .to_pkcs8_der()
-            .map_err(|_| "could not generate pkcs8")?;
-        let encoding_key = EncodingKey::from_ed_der(document.as_bytes());
+        let mut csprng = UnwrapErr(SysRng);
+        let signing_key: SigningKey = SigningKey::generate(&mut csprng);
+        let private_pem = signing_key
+            .to_pkcs8_pem(LineEnding::LF)
+            .map_err(|_| "could not generate pkcs8 pem")?;
+        let encoding_key = EncodingKey::from_ed_pem(private_pem.as_bytes())
+            .map_err(|_| "could not generate encoding key")?;
         let public = signing_key.verifying_key().to_bytes();
         let decoding_key = DecodingKey::from_ed_der(&public);
 

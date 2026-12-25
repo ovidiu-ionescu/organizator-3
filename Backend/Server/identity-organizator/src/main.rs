@@ -1,15 +1,12 @@
-use argon2::PasswordHasher;
-use argon2::password_hash::SaltString;
-use argon2::password_hash::rand_core::OsRng;
+use argon2::{
+    Argon2,
+    password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
+};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::get;
 use axum::{Extension, Form, Json};
 
-use argon2::{
-    Argon2,
-    password_hash::{PasswordHash, PasswordVerifier},
-};
 use axum::Router;
 use axum::response::{IntoResponse, Response};
 use axum_prometheus::PrometheusMetricLayer;
@@ -522,11 +519,10 @@ async fn update_password_handler(
             if let Some(problem) = password_problem(new_password, &username) {
                 return Ok(plain_text(StatusCode::UNPROCESSABLE_ENTITY, problem));
             }
-            let salt = SaltString::generate(&mut OsRng);
             let argon2 = Argon2::default();
             Some(
                 argon2
-                    .hash_password(new_password.as_bytes(), &salt)?
+                    .hash_password(new_password.as_bytes())?
                     .to_string(),
             )
         }
@@ -947,9 +943,8 @@ async fn create_user_handler(
     role_ids.sort_unstable();
     role_ids.dedup();
 
-    let salt = SaltString::generate(&mut OsRng);
     let password_hash = Argon2::default()
-        .hash_password(form.password.as_bytes(), &salt)?
+        .hash_password(form.password.as_bytes())?
         .to_string();
 
     // The users insert policy checks organizator.current_user_is_admin; set_requester.sql runs
@@ -1458,9 +1453,8 @@ async fn reset_password_handler(
         return Ok(plain_text(StatusCode::UNPROCESSABLE_ENTITY, problem));
     }
 
-    let salt = SaltString::generate(&mut OsRng);
     let password_hash = Argon2::default()
-        .hash_password(form.new_password.as_bytes(), &salt)?
+        .hash_password(form.new_password.as_bytes())?
         .to_string();
 
     // The transaction's current user is the account the token belongs to. The users UPDATE

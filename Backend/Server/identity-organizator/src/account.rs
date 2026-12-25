@@ -7,7 +7,6 @@
 //! not need to be: the input has 256 bits of entropy, so there is nothing to dictionary or
 //! brute-force offline.
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
@@ -32,7 +31,7 @@ const TOKEN_CHARS: usize = 43;
 /// A fresh, unguessable token.
 pub fn generate_token() -> String {
     let mut bytes = [0u8; TOKEN_BYTES];
-    OsRng.fill_bytes(&mut bytes);
+    getrandom::fill(&mut bytes).expect("could not read random bytes from the operating system");
     URL_SAFE_NO_PAD.encode(bytes)
 }
 

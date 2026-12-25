@@ -1,9 +1,6 @@
 use std::process;
 
-use argon2::{
-    Argon2, PasswordHasher as _,
-    password_hash::{SaltString, rand_core::OsRng},
-};
+use argon2::{Argon2, PasswordHasher as _};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Generate password hash");
@@ -13,10 +10,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("The two passwords are not the same.");
         process::exit(1);
     }
-    let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
     let password_hash = argon2
-        .hash_password(password.as_bytes(), &salt)?
+        .hash_password(password.as_bytes())?
         .to_string();
     println!("Password hash: {password_hash}\n");
     println!(
