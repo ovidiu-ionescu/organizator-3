@@ -9,7 +9,6 @@ axum.workspace = true
 axum-prometheus.workspace = true
 deadpool-postgres.workspace = true
 dirs.workspace = true
-indoc.workspace = true
 jsonwebtoken.workspace = true
 mimalloc.workspace = true
 regex.workspace = true
