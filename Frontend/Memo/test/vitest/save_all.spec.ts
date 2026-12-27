@@ -2,6 +2,8 @@ import {describe, it, expect, beforeAll, afterEach, vi} from "vitest";
 import * as db from "@dom/memo_db.js";
 import * as server_comm from "@dom/server_comm.js";
 import {raspandac} from "@dom/events.js";
+import "@dom/memo-editor.js";
+import type {MemoEditor} from "@dom/memo-editor.js";
 import type {CacheMemo} from "@dom/memo_interfaces.js";
 
 // New memos, so save_all goes straight to the server for each one: an existing memo is read back
@@ -190,6 +192,90 @@ describe("Saving everything that is dirty", () => {
     expect(reports).to.deep.equal([]);
     // Green: everything reached the server.
     expect(statuses).to.deep.equal(["orange", "green"]);
+  });
+
+  it("should keep editing when the server copy is merged into the open memo", async () => {
+    await db.drop_database();
+    const id = 7007;
+    const base_text = "# Original\nbody";
+    const local_text = "# Original\nbody\nlocal addition";
+    const remote_text = "# Server heading\n# Original\nbody";
+    const merged_text = "# Server heading\n# Original\nbody\nlocal addition";
+    const requester = { id: 1, name: "alice" };
+
+    const transaction = await db.get_memo_write_transaction();
+    await db.raw_write_memo(transaction, {
+      id,
+      local: { id, text: local_text, timestamp: 200, user: requester },
+      server: { id, text: base_text, timestamp: 100, user: requester },
+    } as CacheMemo);
+
+    const reply = (text: string, savetime: number) => {
+      const [title, ...rest] = text.split("\n");
+      return new Response(
+        JSON.stringify({
+          memo: {
+            id,
+            title,
+            memotext: "\n" + rest.join("\n"),
+            savetime,
+            user: requester,
+            access_level: 3,
+          },
+          requester,
+        }),
+        { headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    let saved_text = "";
+    const real_fetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      const method = init?.method ?? "GET";
+      if (target.includes("memogroup")) {
+        return new Response(JSON.stringify({ memogroups: [], requester }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (target.endsWith(".svg")) {
+        return new Response("<svg></svg>", {
+          headers: { "Content-Type": "image/svg+xml" },
+        });
+      }
+      if (target.includes(`/organizator/memo/${id}`) && method === "GET") {
+        return reply(remote_text, 300);
+      }
+      if (target.endsWith("/organizator/memo/") && method === "POST") {
+        saved_text = new URLSearchParams(String(init?.body ?? "")).get("text") ?? "";
+        return reply(saved_text, 400);
+      }
+      return real_fetch(url, init);
+    });
+
+    const editor = document.createElement("memo-editor") as MemoEditor;
+    editor.id = "editor";
+    document.body.appendChild(editor);
+    try {
+      await editor.set_memo({ id, text: local_text, timestamp: 200, user: requester }, true);
+      (editor.shadowRoot?.querySelector("#edit_button") as HTMLElement).click();
+      expect(editor.shadowRoot?.querySelector<HTMLElement>("#editing")?.style.display).to.equal("");
+
+      await server_comm.save_all();
+
+      expect(saved_text).to.equal(merged_text);
+      expect(
+        (editor.shadowRoot?.querySelector("#source") as HTMLTextAreaElement).value
+      ).to.equal(merged_text);
+      // The reader was editing and stays editing: only the text was merged in.
+      expect(editor.shadowRoot?.querySelector<HTMLElement>("#editing")?.style.display).to.equal("");
+      expect(
+        editor.shadowRoot?.querySelector<HTMLElement>("#presentation")?.style.display
+      ).to.equal("none");
+    } finally {
+      editor.remove();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

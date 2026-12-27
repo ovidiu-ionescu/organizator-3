@@ -1154,6 +1154,23 @@ export class MemoEditor extends HTMLElement {
   }
 
   /**
+   * Put a merged text into the memo that is open without changing how it is being shown.
+   *
+   * save_all merges a newer server copy into the local one. Replacing the memo through set_memo
+   * would switch to the presentation while the reader may still be editing, so only the text and
+   * what the editor knows about it are updated here: the editing/presentation view, group,
+   * ownership and sharing state stay as they are.
+   */
+  async apply_merged_memo(memo: Memo) {
+    konsole.log("Applying merged text in editor for memo", memo.id);
+    this.value = memo.text;
+    this._digest = await digestMessage(memo.text);
+    this._saved_text = memo.text;
+    this._dirty = memo.dirty;
+    this._show_save_colour();
+  }
+
+  /**
    * Display some status text like loading... etc
    * @param text
    */

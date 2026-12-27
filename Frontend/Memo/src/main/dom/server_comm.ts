@@ -158,7 +158,7 @@ export const save_all = async () => {
             konsole.log(
               `Load into the editor the merged result for memo ${memo.id}`
             );
-            await editor.set_memo(memo.local, true);
+            await editor.apply_merged_memo(memo.local);
           }
         }
       } else {
