@@ -576,8 +576,9 @@ async fn memo_search(
     DbConn(db_client): DbConn,
     Form(form): Form<SearchMemoForm>,
 ) -> HandlerResponse {
+    let (text, tags) = memo_utils::parse_search(&form.search);
     let memo_titles: (Vec<MemoTitle>, Requester) =
-        db::get_multiple(&db_client, requester.id(), &[&form.search], Search).await?;
+        db::get_multiple(&db_client, requester.id(), &[&text, &tags], Search).await?;
 
     build_json_response(memo_titles)
 }

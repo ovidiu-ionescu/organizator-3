@@ -21,6 +21,32 @@ pub fn extract_uuids(text: &str) -> Vec<Uuid> {
         .collect()
 }
 
+/// Split a search into the words to full-text search and the `#tag` filters, lower-cased.
+/// A tag is a word beginning with `#` and made of letters, digits, `_` or `-`; a word that does
+/// not fit that shape is left as ordinary search text.
+pub fn parse_search(criteria: &str) -> (Option<String>, Vec<String>) {
+    let mut words = Vec::new();
+    let mut tags: Vec<String> = Vec::new();
+    for token in criteria.split_whitespace() {
+        let tag = token.strip_prefix('#').filter(|body| {
+            !body.is_empty()
+                && body
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+        });
+        if let Some(tag) = tag {
+            let tag = tag.to_lowercase();
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        } else {
+            words.push(token);
+        }
+    }
+    let words = words.join(" ");
+    ((!words.is_empty()).then_some(words), tags)
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -64,6 +90,26 @@ mod tests {
         let memo_body = "This is a test string without any UUIDs.";
         let uuids = extract_uuids(memo_body);
         assert_eq!(uuids.len(), 0);
+    }
+
+    #[test]
+    fn test_parse_search_takes_tags_out_of_the_words() {
+        assert_eq!(
+            super::parse_search("invoice #work"),
+            (Some("invoice".to_string()), vec!["work".to_string()])
+        );
+        assert_eq!(
+            super::parse_search("#Work #urgent #work"),
+            (None, vec!["work".to_string(), "urgent".to_string()])
+        );
+        assert_eq!(
+            super::parse_search("plain search words"),
+            (Some("plain search words".to_string()), Vec::new())
+        );
+        assert_eq!(
+            super::parse_search("#not-a-tag!"),
+            (Some("#not-a-tag!".to_string()), Vec::new())
+        );
     }
 
     #[test]

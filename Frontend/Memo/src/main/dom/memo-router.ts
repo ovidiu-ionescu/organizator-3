@@ -14,6 +14,7 @@ import konsole from "./console_log.js";
 import * as server_comm from "./server_comm.js";
 import {create_synthetic_memo} from "./synthetic.js";
 import {raspandac} from "./events.js";
+import {has_all_tags, parse_search} from "./memo_tags.js";
 import {failure_message, fold} from "./util.js";
 import {ask_confirmation} from "./confirm.js";
 import {go_to_login} from "./http.js";
@@ -333,11 +334,14 @@ const titles_of = (memos: CacheMemo[]): string[] => {
  * lexemes.
  */
 const search_local_memos = async (criteria: string): Promise<MemoTitle[]> => {
-  const needle = fold(criteria.trim());
-  const matching = (await db.cached_memos()).filter((cache_memo) =>
+  const parsed = parse_search(criteria);
+  const needle = fold(parsed.text);
+  const matching = (await db.cached_memos()).filter((cache_memo) => {
     // A record without text is not worth failing the whole search over.
-    fold(cache_memo.local?.text ?? "").includes(needle)
-  );
+    const text = cache_memo.local?.text ?? "";
+    if (needle !== "" && !fold(text).includes(needle)) return false;
+    return has_all_tags(text, parsed.tags);
+  });
   konsole.log(`Local search for 「${criteria}」 matched ${matching.length} memos`);
   return memo_processing.cache_memos_to_server_titles(matching);
 };

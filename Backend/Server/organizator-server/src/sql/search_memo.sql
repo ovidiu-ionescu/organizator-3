@@ -1,8 +1,13 @@
+-- $1 the words to search for, or NULL when the search is only tags.
+-- $2 the tags every hit must have, already lower-cased; #work in the search box becomes 'work'.
 select id, title, user_id, savetime
   from memo
- where to_tsvector(unaccent(title || memotext)) @@ websearch_to_tsquery(unaccent($1))
--- websearch_to_tsquery, not to_tsquery: what arrives here is whatever the reader typed in a search
--- box, and to_tsquery reads that as query syntax rather than as words. "invoice march" — two
--- ordinary words — is a syntax error to it (42601), which the caller saw as a 500. The websearch
--- form takes plain words, quoted phrases and a leading minus, and cannot be malformed.
-
+ where ($1::text IS NULL
+        or to_tsvector(unaccent(coalesce(title, '') || coalesce(memotext, '')))
+           @@ websearch_to_tsquery(unaccent($1)))
+   and not exists (
+        select 1
+          from unnest($2::text[]) as required(tag)
+         where unaccent(lower(coalesce(title, '') || coalesce(memotext, '')))
+               !~ ('(^|[^[:alnum:]_#])#' || unaccent(lower(required.tag)) || '([^[:alnum:]_-]|$)')
+   )

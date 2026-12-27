@@ -192,7 +192,8 @@
       <section id="memoHistory" page><memo-history id="history"></memo-history></section>
       <section id="memoTitles" page>
         <nav>
-            <input type="search" id="searchCriteria" autocorrect="off" autocapitalize="none" 
+            <input type="search" id="searchCriteria" autocorrect="off" autocapitalize="none"
+              placeholder="Search memos or #tag"
               onkeyup="(e => {if(e.keyCode === 13) searchMemos()})(event)"/>
             <img src="/images/ic_search_48px.svg"
               id="search_button"
