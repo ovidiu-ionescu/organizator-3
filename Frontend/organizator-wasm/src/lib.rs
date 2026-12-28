@@ -1,5 +1,6 @@
 mod utils;
 mod markdown;
+mod graph;
 pub mod aes;
 pub mod memo;
 mod merge;
@@ -93,6 +94,15 @@ pub fn merge(original: &str, ours: &str, theirs: &str) -> String {
 #[wasm_bindgen]
 pub fn diff(old: &str, new: &str) -> String {
   merge::diff(old, new)
+}
+
+#[wasm_bindgen]
+pub fn memo_graph_svg(
+    memos_json: &str,
+    origin: Option<String>,
+    current_id: Option<i32>,
+) -> String {
+  graph::memo_graph_svg_from_json_for_memo(memos_json, origin.as_deref(), current_id)
 }
 
 

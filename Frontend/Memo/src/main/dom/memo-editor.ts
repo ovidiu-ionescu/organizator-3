@@ -21,7 +21,7 @@ import { promptPassword} from "./password.js";
 import { current_position } from "./location.js";
 import { clipboard_images } from "./clipboard-images.js";
 // @ts-ignore
-import {has_encrypted_segments, memo_decrypt, memo_encrypt, process_markdown,} from "../pkg/organizator_wasm.js";
+import {has_encrypted_segments, memo_decrypt, memo_encrypt, memo_graph_svg, process_markdown,} from "../pkg/organizator_wasm.js";
 import {MemoGroupList} from "./group-list";
 import {wasm_ready} from "./wasm.js";
 
@@ -29,6 +29,9 @@ import {wasm_ready} from "./wasm.js";
 /// password is asked for.
 const ENCRYPTED_PART = "「";
 const ENCRYPTED_PART_END = "」";
+
+/// The element holding the link graph shown above a memo while the sharing panel is open.
+const MEMO_GRAPH_ID = "memo_link_graph";
 
 const template = `
     <style>
@@ -88,6 +91,54 @@ const template = `
         /* And no max-width: the memo takes the whole width, whatever the theme. A narrower column
            with the margins around it was tried — it is what a reading theme usually does — and it
            is not wanted here, so no variable offers it. */
+      }
+      #${MEMO_GRAPH_ID} {
+        margin: 0 0 10px 0;
+        overflow-x: auto;
+      }
+      #${MEMO_GRAPH_ID} svg {
+        display: block;
+        max-width: 100%;
+        height: auto;
+        margin: 0 auto;
+      }
+      /* Graphviz writes its own black/white palette; the memo's theme colours win here. */
+      #${MEMO_GRAPH_ID} svg g.node {
+        cursor: pointer;
+      }
+      #${MEMO_GRAPH_ID} svg g.node path,
+      #${MEMO_GRAPH_ID} svg g.node polygon {
+        fill: var(--memo-bg, #1F1F1F);
+        stroke: var(--memo-fg, white);
+      }
+      /* The memo that is open is outlined and lettered in green, on the same background as its
+         neighbours, so it stands out without changing the rest of the graph. */
+      #${MEMO_GRAPH_ID} svg g.node.current {
+        cursor: default;
+      }
+      #${MEMO_GRAPH_ID} svg g.node.current path,
+      #${MEMO_GRAPH_ID} svg g.node.current polygon {
+        fill: var(--memo-bg, #1F1F1F);
+        stroke: green;
+        stroke-width: 2.5px;
+      }
+      #${MEMO_GRAPH_ID} svg g.node.current text {
+        fill: green;
+        font-weight: bold;
+      }
+      #${MEMO_GRAPH_ID} svg g.edge path {
+        stroke: var(--memo-fg, white);
+      }
+      #${MEMO_GRAPH_ID} svg g.edge polygon {
+        fill: var(--memo-fg, white);
+        stroke: var(--memo-fg, white);
+      }
+      #${MEMO_GRAPH_ID} svg text {
+        fill: var(--memo-fg, white);
+        /* Match the font Graphviz measured the node boxes with. The presentation's theme font
+           can be wider (Georgia on Paper), which made long titles spill out of their boxes. */
+        font-family: Arial, "Liberation Sans", sans-serif;
+        font-size: 12px;
       }
       #presentation del {
         color: var(--memo-del, gray);
@@ -1301,27 +1352,104 @@ export class MemoEditor extends HTMLElement {
     this._sharing_request++;
     this.$.sharing_button.style.color = "";
     this.$.presentation.querySelector("#explicit_permissions")?.remove();
+    this.$.presentation.querySelector(`#${MEMO_GRAPH_ID}`)?.remove();
+  }
+
+  /// Build and insert the memo link graph above the memo. Memos the server has but this device
+  /// does not are fetched first, then the wasm module keeps only the component containing the
+  /// current memo and draws it. The open editor's text replaces its cached copy so links not yet
+  /// saved are included too.
+  async _draw_memo_graph(request: number) {
+    try {
+      await server_comm.cache_missing_memos();
+    } catch (e) {
+      if (request !== this._sharing_request) return;
+      konsole.error("Could not fetch the memos missing from the cache for the link graph", e);
+    }
+    if (request !== this._sharing_request) return;
+
+    let entries: Array<{ id: number; text: string }> = [];
+    try {
+      entries = (await db.cached_memos()).map((cache_memo) => ({
+        id: cache_memo.id,
+        text: cache_memo.local?.text ?? "",
+      }));
+    } catch (e) {
+      konsole.error("Could not read the memo cache for the link graph", e);
+    }
+    if (this._memoId !== undefined) {
+      const current = { id: this._memoId, text: this.$.source.value };
+      const existing = entries.findIndex((entry) => entry.id === current.id);
+      if (existing >= 0) entries[existing] = current;
+      else entries.push(current);
+    }
+
+    let svg: string;
+    try {
+      await wasm_ready();
+      svg = memo_graph_svg(
+        JSON.stringify(entries),
+        window.location.origin,
+        this._memoId ?? null
+      );
+    } catch (e) {
+      konsole.error("Could not generate the memo link graph", e);
+      return;
+    }
+    if (request !== this._sharing_request) return;
+
+    const container = document.createElement("div");
+    container.id = MEMO_GRAPH_ID;
+    container.innerHTML = svg;
+    container.addEventListener("click", (event) => {
+      this._open_memo_from_graph(event.target);
+    });
+    container.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (this._open_memo_from_graph(event.target)) event.preventDefault();
+    });
+    this.$.presentation.insertBefore(container, this.$.presentation.firstChild);
+  }
+
+  /// Navigate to the memo whose node was clicked in the graph.
+  private _open_memo_from_graph(target: EventTarget | null): boolean {
+    const element =
+      target instanceof Element
+        ? target.closest("[data-memo-id], g[id^='memo-']")
+        : null;
+    if (!element) return false;
+    let id_text = element.getAttribute("data-memo-id");
+    if (!id_text && element.tagName.toLowerCase() === "g") {
+      const id = element.getAttribute("id") ?? "";
+      if (id.startsWith("memo-")) id_text = id.slice("memo-".length);
+    }
+    const memo_id = Number(id_text);
+    if (!Number.isInteger(memo_id) || memo_id === this._memoId) return false;
+    events.navigate(`/memo/${memo_id}`);
+    return true;
   }
 
   async _show_sharing() {
     const DIVID = "explicit_permissions";
     const perm_div = this.$.presentation.querySelector(`#${DIVID}`);
-    if (perm_div) {
+    if (perm_div || this.$.presentation.querySelector(`#${MEMO_GRAPH_ID}`)) {
       konsole.log(`Hide explicit permissions for memo ${this._memoId}`);
       this._hide_sharing();
       return;
     }
 
+    // Claim the request before awaiting anything: another click, or another memo, can start a
+    // newer one and the late answers must not be drawn over it.
+    const request = ++this._sharing_request;
+    void this._draw_memo_graph(request);
+
     const memogroup_id = (this.$.edit_memogroup as unknown as GroupList)?.memogroup?.id;
     if (!memogroup_id) {
-      this._hide_sharing();
+      this.$.sharing_button.style.color = "";
       this.$.status.innerText = "This memo is not shared.";
       return;
     }
 
-    // Claim the request before awaiting the permissions: another click, or another memo, can
-    // start a newer one and the late answer must not be drawn over it.
-    const request = ++this._sharing_request;
     const permission_lines = await server_comm.get_explicit_permission(memogroup_id);
     if (request !== this._sharing_request) return;
     if (!permission_lines?.length) {

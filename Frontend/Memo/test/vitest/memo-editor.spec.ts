@@ -836,6 +836,116 @@ describe("The memo editor", () => {
     expect(editor.shadowRoot?.querySelector("#explicit_permissions")).to.be.null;
   });
 
+  it("should show only the current memo's graph, fetching missing memos and opening nodes on click", async () => {
+    const target_id = 620;
+    const source_id = 621;
+    const unrelated_id = 622;
+    const requester = { id: 1, name: "ovidiu" };
+    const reply = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        headers: { "Content-Type": "application/json" },
+      });
+    const fetched: number[] = [];
+
+    // A cached memo in another component must not be part of the current memo's graph.
+    await db.save_memo_after_fetching_from_server({
+      memo: {
+        id: unrelated_id,
+        title: "# Unrelated memo",
+        memotext: "\nBody",
+        savetime: 100,
+        user: requester,
+        access_level: 3,
+      },
+      requester,
+    });
+
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes("memogroup")) {
+        return reply({ memogroups: [], requester });
+      }
+      if (target.endsWith(".svg")) {
+        return new Response("<svg></svg>", {
+          headers: { "Content-Type": "image/svg+xml" },
+        });
+      }
+      if (target.includes("/organizator/memo/?")) {
+        return reply({
+          memos: [{ id: target_id, title: "# Target title", user_id: 1, savetime: 100 }],
+          requester,
+        });
+      }
+      if (/\/organizator\/memo\/\d+/.test(target)) {
+        const id = Number(/\/organizator\/memo\/(\d+)/.exec(target)?.[1]);
+        fetched.push(id);
+        return reply({
+          memo: {
+            id,
+            title: "# Target title",
+            memotext: `\n[back](${window.location.origin}/memo/${source_id})`,
+            savetime: 100,
+            user: requester,
+            access_level: 3,
+          },
+          requester,
+        });
+      }
+      return real_fetch(url, init);
+    });
+
+    const editor = make_editor();
+    await editor.set_memo(
+      {
+        id: source_id,
+        text: `# Source title\n[go](${window.location.origin}/memo/${target_id})\n[web](https://example.com)`,
+        timestamp: 100,
+      },
+      true
+    );
+    const presentation = editor.shadowRoot?.querySelector("#presentation") as HTMLElement;
+    const button = editor.shadowRoot?.querySelector("#sharing_button") as HTMLElement;
+
+    button.click();
+
+    let graph: Element | null = null;
+    await vi.waitFor(() => {
+      graph = presentation.querySelector("#memo_link_graph");
+      expect(graph).not.to.be.null;
+    });
+    expect(fetched).to.include(target_id);
+    expect(presentation.firstElementChild).to.equal(graph);
+    const svg = graph!.querySelector("svg");
+    expect(svg).not.to.be.null;
+    expect(svg?.textContent).to.contain("Source title");
+    expect(svg?.textContent).to.contain("Target title");
+    expect(svg?.textContent).not.to.contain("Unrelated memo");
+    const current_node = graph!.querySelector(`g[id="memo-${source_id}"]`)!;
+    const other_node = graph!.querySelector(`g[id="memo-${target_id}"]`)!;
+    expect(current_node.classList.contains("current")).to.be.true;
+    expect(other_node.classList.contains("current")).to.be.false;
+    const current_path = current_node.querySelector("path")!;
+    const other_path = other_node.querySelector("path")!;
+    expect(getComputedStyle(current_path).fill).to.equal(getComputedStyle(other_path).fill);
+    expect(getComputedStyle(current_path).stroke).to.equal("rgb(0, 128, 0)");
+    expect(getComputedStyle(current_node.querySelector("text")!).fill).to.equal("rgb(0, 128, 0)");
+    expect(graph!.querySelectorAll("g.edge").length).to.equal(2);
+    expect(svg?.textContent).not.to.contain("example.com");
+
+    const navigations: string[] = [];
+    const listener = (event: CustomEvent<string>) => navigations.push(event.detail);
+    raspandac.on("navigate", listener);
+    graph!
+      .querySelector(`g[id="memo-${target_id}"]`)!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    raspandac.removeEventListener("navigate", listener);
+    expect(navigations).to.deep.equal([`/memo/${target_id}`]);
+
+    // The second press closes the graph together with the sharing panel.
+    button.click();
+    expect(presentation.querySelector("#memo_link_graph")).to.be.null;
+  });
+
   it("should not copy a placeholder link for a memo that has not reached the server", () => {
     stub_the_server();
     const editor = make_editor();

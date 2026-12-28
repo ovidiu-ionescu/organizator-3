@@ -1,3 +1,9 @@
+organizator (0.1.89) UNRELEASED; urgency=medium
+
+  * added graph for interconnected memos
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Mon, 28 Dec 2026 23:36:18 +0100
+
 organizator (0.1.88) UNRELEASED; urgency=medium
 
   * open internal links inside the same tab 

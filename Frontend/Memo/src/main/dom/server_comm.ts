@@ -14,6 +14,7 @@ import {
   MemoGroups,
   MemoHistoryReply,
   MemoStats,
+  MemoTitleDTO,
   MemoTitleListDTO,
   PermissionDetailLine,
   ServerMemoReply,
@@ -411,26 +412,14 @@ export interface CacheAllResult {
 export const SIMULTANEOUS_FETCHES = 6;
 
 /**
- * Fetch every memo the server has and write it into the local database, so the data is here
- * whether or not the server is.
- *
- * Each memo goes through save_memo_after_fetching_from_server, which is the strategy the rest of
- * the app uses: a memo that has changed on both sides is merged rather than one version being
- * dropped. That is the point of taking the whole library — anything edited here while offline
- * survives the trip back to the server.
- *
- * Several memos are in flight at once. One at a time cost a full round trip, a transaction on the
- * server and a transaction here for every memo, and with a library of any size that is the whole
- * of the time it takes; a memo depends on no other, so there is nothing to serialise.
- *
- * One memo failing does not abandon the rest, for the same reason a save-all does not: a refusal
- * or a fault for one says nothing about the next. A session that has gone does stop it, because
- * then none of them can be fetched.
+ * Fetch the listed memos into the local database, merging each with the copy held here.
+ * Several are in flight at once, and one failing does not abandon the rest; a session that has
+ * gone stops the run because none of the others can be fetched either.
  */
-export const cache_all_memos = async (
+const cache_memos = async (
+  memos: MemoTitleDTO[],
   on_progress?: (done: number, total: number) => void
 ): Promise<CacheAllResult> => {
-  const { memos } = await read_memo_titles();
   const failures: string[] = [];
   let done = 0;
   let next = 0;
@@ -470,8 +459,36 @@ export const cache_all_memos = async (
     throw session_gone;
   }
 
-  konsole.log(`cache_all_memos: ${memos.length - failures.length} of ${memos.length} memos cached`);
+  konsole.log(`cache_memos: ${memos.length - failures.length} of ${memos.length} memos cached`);
   return { cached: memos.length - failures.length, total: memos.length, failures };
+};
+
+/**
+ * Fetch every memo the server has and write it into the local database, so the data is here
+ * whether or not the server is. Each memo is merged rather than replaced, so an edit made here
+ * while offline survives the trip back to the server.
+ */
+export const cache_all_memos = async (
+  on_progress?: (done: number, total: number) => void
+): Promise<CacheAllResult> => {
+  const { memos } = await read_memo_titles();
+  return cache_memos(memos, on_progress);
+};
+
+/**
+ * Fetch the memos the server lists that are not in this device's cache.
+ *
+ * The link graph needs the text of memos it has not opened yet to find both ends of the links;
+ * only those missing here are fetched, and each goes through the same merge as a full cache so
+ * an edit made on this device is not lost.
+ */
+export const cache_missing_memos = async (
+  on_progress?: (done: number, total: number) => void
+): Promise<CacheAllResult> => {
+  const { memos } = await read_memo_titles();
+  const cached_ids = new Set((await db.cached_memos()).map((memo) => memo.id));
+  const missing = memos.filter((memo) => !cached_ids.has(memo.id));
+  return cache_memos(missing, on_progress);
 };
 
 export const read_memo_groups = async (): Promise<IdName[]> => {

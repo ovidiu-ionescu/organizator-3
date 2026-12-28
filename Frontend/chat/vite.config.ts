@@ -108,6 +108,9 @@ export default defineConfig({
       workbox: {
         // The shell, its bundle and the markdown renderer: what a page needs offline.
         globPatterns: ["**/*.{js,wasm,css,html,svg,png}"],
+        // The shared wasm module now includes the Graphviz port used by the memo link graph and
+        // exceeds workbox's 2 MiB default; it still belongs in the precache.
+        maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallback: "/chat/index.html",
         // The API, the media and the socket are never the shell. A cached message list or a
         // cached 401 is worse than being told the server cannot be reached.

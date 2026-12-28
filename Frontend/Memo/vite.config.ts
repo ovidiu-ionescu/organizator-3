@@ -244,6 +244,9 @@ export default defineConfig({
             workbox: {
                 // Vite's output: the bundle, the wasm it fetches, the icons it hashes.
                 globPatterns: ['**/*.{js,wasm,css,html,svg,png}'],
+                // The wasm module includes the Graphviz port used by the memo link graph and is
+                // larger than workbox's 2 MiB default; it still belongs in the precache.
+                maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
                 // Vite's inputs are build/main/*.html, so its output keeps that path, which is
                 // not a path the deployed site has. Nothing else lives under build/.
                 modifyURLPrefix: { 'build/main/': '/' },
