@@ -819,7 +819,7 @@ export class MemoEditor extends HTMLElement {
       text = "```\n" + text + "\n```";
     }
     wasm_ready().then(() => {
-      this.$.presentation.innerHTML = process_markdown(text, 16);
+      this.$.presentation.innerHTML = process_markdown(text, 16, window.location.origin);
     });
   }
 

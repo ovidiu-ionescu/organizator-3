@@ -466,6 +466,30 @@ describe("The memo editor", () => {
     expect(colour).to.be.equal("orange");
   });
 
+  it("should open app links in the same tab and outside links in a new one", async () => {
+    stub_the_server();
+    const editor = make_editor();
+    await editor.set_memo(
+      {
+        id: 60,
+        text: `# Links\n[memo](${window.location.origin}/memo/7)\n[file](/files/a.pdf)\n[outside](https://example.com/page)`,
+        timestamp: 100,
+      },
+      true
+    );
+    const presentation = editor.shadowRoot?.querySelector("#presentation") as HTMLElement;
+    await vi.waitFor(() => expect(presentation.querySelectorAll("a")).to.have.lengthOf(3));
+    const [memo_link, file_link, outside_link] = Array.from(
+      presentation.querySelectorAll("a")
+    );
+    expect(memo_link.getAttribute("target")).to.be.null;
+    expect(file_link.getAttribute("target")).to.be.null;
+    expect(outside_link.getAttribute("target")).to.be.equal("_blank");
+    expect(memo_link.getAttribute("rel")).to.be.null;
+    expect(file_link.getAttribute("rel")).to.be.null;
+    expect(outside_link.getAttribute("rel")).to.be.equal("noopener noreferrer");
+  });
+
   it("should paint the memo in the colours of the theme the page is showing", () => {
     stub_the_server();
     const editor = make_editor();

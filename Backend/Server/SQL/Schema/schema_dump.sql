@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict ZiVcXsUjn5HdHF3vIUQWajcaZchVFajjliF2gJa7lOGbV2w4GkBQ11YMN9H5i1t
+\restrict N9HJ7K6BleHWwavahqn86jWFEV1XThBpAEH0P0AZ4QOJnYZoGUeCBbNXf46VPed
 
 -- Dumped from database version 18.3 (Debian 18.3-1.pgdg13+1)
 -- Dumped by pg_dump version 18.3 (Debian 18.3-1.pgdg13+1)
@@ -49,6 +49,7 @@ CREATE FUNCTION public.chat_email_targets(p_message_id integer) RETURNS TABLE(us
       AND prefs.method = 'email'
       AND prefs.email IS NOT NULL
       AND prefs.email <> ''
+      AND (prefs.muted_until IS NULL OR prefs.muted_until <= CURRENT_TIMESTAMP)
       AND EXISTS (
           SELECT 1 FROM messages
           WHERE messages.id = p_message_id
@@ -126,6 +127,7 @@ CREATE FUNCTION public.chat_push_targets(p_message_id integer) RETURNS TABLE(use
     WHERE message_recipients.message_id = p_message_id
       AND prefs.method = 'web'
       AND prefs.frequency = 'instant'
+      AND (prefs.muted_until IS NULL OR prefs.muted_until <= CURRENT_TIMESTAMP)
       AND EXISTS (
           SELECT 1 FROM messages
           WHERE messages.id = p_message_id
@@ -416,6 +418,51 @@ $$;
 ALTER FUNCTION public.get_memo_access_level_for_requester(p_memo_id integer) OWNER TO postgres;
 
 --
+-- Name: memo_delete(integer, boolean); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.memo_delete(i_memo_id integer, i_delete_files boolean) RETURNS text
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  v_requester_id integer;
+  v_owner_id integer;
+  v_files json;
+BEGIN
+  v_requester_id := NULLIF(current_setting('organizator.current_user', true), '')::integer;
+
+  SELECT memo.user_id INTO v_owner_id FROM public.memo WHERE memo.id = i_memo_id;
+  IF v_owner_id IS NULL OR v_owner_id IS DISTINCT FROM v_requester_id THEN
+    RETURN json_build_object('outcome', 'not_found')::text;
+  END IF;
+
+  IF COALESCE(i_delete_files, false) THEN
+    WITH removed AS (
+      DELETE FROM public.filestore
+      WHERE memo_id = i_memo_id
+      RETURNING id, filename
+    )
+    SELECT COALESCE(
+      json_agg(json_build_object('id', id::text, 'filename', filename)),
+      '[]'::json
+    ) INTO v_files FROM removed;
+  ELSE
+    v_files := '[]'::json;
+  END IF;
+
+  DELETE FROM public.memo WHERE id = i_memo_id;
+  IF NOT FOUND THEN
+    RETURN json_build_object('outcome', 'not_found')::text;
+  END IF;
+
+  RETURN json_build_object('outcome', 'deleted', 'files', v_files)::text;
+END;
+$$;
+
+
+ALTER FUNCTION public.memo_delete(i_memo_id integer, i_delete_files boolean) OWNER TO postgres;
+
+--
 -- Name: memo_group_user_access(integer, integer, integer); Type: FUNCTION; Schema: public; Owner: organizator_prod
 --
 
@@ -597,12 +644,12 @@ CREATE FUNCTION public.memo_write(INOUT io_memo_id integer, INOUT io_memo_title 
     v_old_saveuser_id    memo.saveuser_id%TYPE;
     v_old_savetime       memo.savetime%TYPE;
     v_memo_group_user_id memo_group.user_id%TYPE;
-	v_memo_group_public  memo_group.public%TYPE;
+        v_memo_group_public  memo_group.public%TYPE;
   BEGIN
     BEGIN
     -- 1) check the requester user exists
     SELECT users.id INTO STRICT o_requester_id FROM users WHERE users.username = io_requester_name;
-    EXCEPTION 
+    EXCEPTION
       WHEN NO_DATA_FOUND THEN
         RAISE EXCEPTION 'user % not found', io_requester_name USING ERRCODE = '28000'; -- invalid_authorization_specification
       WHEN TOO_MANY_ROWS THEN
@@ -614,11 +661,11 @@ CREATE FUNCTION public.memo_write(INOUT io_memo_id integer, INOUT io_memo_title 
       IF io_memo_group_id IS NOT NULL THEN
         SELECT user_id, name, public INTO STRICT v_memo_group_user_id, o_memo_group_name, v_memo_group_public FROM memo_group WHERE id = io_memo_group_id;
       END IF;
-    EXCEPTION 
+    EXCEPTION
       WHEN NO_DATA_FOUND THEN
         RAISE EXCEPTION 'memo group % not found', io_memo_group_id USING ERRCODE = '02000'; -- no_data
     END;
-      
+
     -- is the content of the new memo empty?
     v_empty_content := LENGTH(COALESCE(io_memo_title, '')) + LENGTH(COALESCE(io_memo_memotext, '')) = 0;
 
@@ -647,42 +694,50 @@ CREATE FUNCTION public.memo_write(INOUT io_memo_id integer, INOUT io_memo_title 
       INSERT INTO memo (id, title, memotext, group_id, user_id, saveuser_id, savetime)
       VALUES (io_memo_id, io_memo_title, io_memo_memotext, io_memo_group_id, o_requester_id, o_requester_id, io_savetime);
 
+      -- Files linked in the text of the new memo belong to it from now on. COALESCE keeps a
+      -- file already attached to another memo with that earlier memo.
+      UPDATE filestore
+      SET memo_group_id = io_memo_group_id,
+          memo_id = COALESCE(memo_id, io_memo_id)
+      WHERE user_id = o_user_id
+        AND id = ANY(i_files);
+
       -- the reply has to say what the requester may do with the memo they just created. Read
       -- it back rather than assuming the owner's level, so there is one definition of what
       -- "owner" is worth and it is the same one the read path uses.
       o_access_level := get_memo_access_level_for_requester(io_memo_id);
     ELSE
       --update an existing memo
-      
+
       -- fetch the old memo
       BEGIN
         SELECT memo.title, memo.memotext, memo.group_id, memo.user_id, memo.saveuser_id, memo.savetime, users.username
-	  INTO STRICT v_old_title, v_old_memotext, v_old_memo_group_id, o_user_id, v_old_saveuser_id, v_old_savetime, o_username
-	  FROM memo
-	  JOIN users ON memo.user_id = users.id 
+          INTO STRICT v_old_title, v_old_memotext, v_old_memo_group_id, o_user_id, v_old_saveuser_id, v_old_savetime, o_username
+          FROM memo
+          JOIN users ON memo.user_id = users.id
          WHERE memo.id = io_memo_id;
       EXCEPTION
       WHEN NO_DATA_FOUND THEN
         -- 3) Memo if specified, has to exist
         RAISE EXCEPTION 'memo % not found', io_memo_id USING ERRCODE = '02000'; -- no_data
       END;
-     
+
       -- Set before the "nothing changed" return just below, which leaves the function without
       -- ever reaching its end. The requester may be the owner or someone the memo group was
       -- shared with, so ask rather than assume.
       o_access_level := get_memo_access_level_for_requester(io_memo_id);
 
       IF (io_memo_title IS NOT DISTINCT FROM v_old_title)
-	  AND (io_memo_memotext IS NOT DISTINCT FROM v_old_memotext) 
-	  AND (io_memo_group_id IS NOT DISTINCT FROM v_old_memo_group_id)
-	 THEN
-	  -- 4) the previous memo is exactly the same. This is refused rather than quietly skipped:
-	  -- the caller believed it had something to save, and answering success left it believing
-	  -- that. A memo saved unchanged is a client that has lost track of what the server holds,
-	  -- and it is worth telling it so. The caller shows this as "identical to the server", and
-	  -- the code is this application's own — see the mapping in postgres.rs.
-	  RAISE EXCEPTION 'Memo % is identical to the one on the server: there is nothing to save', io_memo_id
-	    USING ERRCODE = '2F006';
+          AND (io_memo_memotext IS NOT DISTINCT FROM v_old_memotext)
+          AND (io_memo_group_id IS NOT DISTINCT FROM v_old_memo_group_id)
+         THEN
+          -- 4) the previous memo is exactly the same. This is refused rather than quietly skipped:
+          -- the caller believed it had something to save, and answering success left it believing
+          -- that. A memo saved unchanged is a client that has lost track of what the server holds,
+          -- and it is worth telling it so. The caller shows this as "identical to the server", and
+          -- the code is this application's own — see the mapping in postgres.rs.
+          RAISE EXCEPTION 'Memo % is identical to the one on the server: there is nothing to save', io_memo_id
+            USING ERRCODE = '2F006';
       END IF;
       IF io_memo_group_id IS NOT NULL AND v_memo_group_user_id <> o_user_id AND (v_memo_group_public IS NOT TRUE)THEN
         -- 5) Owner can only change group_id to another one he owns
@@ -694,25 +749,27 @@ CREATE FUNCTION public.memo_write(INOUT io_memo_id integer, INOUT io_memo_title 
       IF o_requester_id = o_user_id THEN
         -- owner of the memo has full rights on the memo
         IF v_empty_content THEN
-          -- delete the memo
+          -- delete the memo. Its files stay linked only while the memo exists: the foreign key
+          -- sets memo_id back to NULL, so the files themselves are kept.
           DELETE FROM memo WHERE id = io_memo_id;
           io_memo_id := NULL;
         ELSE
           -- modify the memo
           INSERT INTO memo_history (memo_id, group_id, title, memotext, user_id, saveuser_id, savetime)
           VALUES (io_memo_id, v_old_memo_group_id, v_old_title, v_old_memotext, o_user_id, v_old_saveuser_id, v_old_savetime);
-          UPDATE memo SET 
+          UPDATE memo SET
             group_id = io_memo_group_id,
             title = io_memo_title,
             memotext = io_memo_memotext,
             saveuser_id = o_requester_id, -- same as user_id in this case
             savetime = io_savetime
           WHERE id = io_memo_id;
-		  -- update the included files
-		  UPDATE filestore
-		  SET memo_group_id = io_memo_group_id
-		  WHERE user_id = o_user_id
-		    AND id = ANY(i_files);
+                  -- update the included files
+                  UPDATE filestore
+                  SET memo_group_id = io_memo_group_id,
+                      memo_id = COALESCE(memo_id, io_memo_id)
+                  WHERE user_id = o_user_id
+                    AND id = ANY(i_files);
         END IF;
       ELSE
         -- requester is not owner, so only the body is theirs to write. Refuse the request here
@@ -730,8 +787,8 @@ CREATE FUNCTION public.memo_write(INOUT io_memo_id integer, INOUT io_memo_title 
             o_requester_id, io_requester_name, io_memo_id, o_user_id
             USING ERRCODE = '2F002'; -- modifying_sql_data_not_permitted
         END IF;
-	-- check permission for user
-	PERFORM memo_group_user_access(v_old_memo_group_id, o_requester_id, 2);
+        -- check permission for user
+        PERFORM memo_group_user_access(v_old_memo_group_id, o_requester_id, 2);
 
         -- update the memo
           INSERT INTO memo_history (memo_id, group_id, title, memotext, user_id, saveuser_id, savetime)
@@ -751,15 +808,23 @@ CREATE FUNCTION public.memo_write(INOUT io_memo_id integer, INOUT io_memo_title 
             RAISE EXCEPTION 'memo % was not updated: the requester may not write it', io_memo_id
               USING ERRCODE = '2F002'; -- modifying_sql_data_not_permitted
           END IF;
+
+          -- Files the writer uploaded and linked in this shared memo belong to it too, and are
+          -- filed in the memo's group so its readers can open them.
+          UPDATE filestore
+          SET memo_group_id = v_old_memo_group_id,
+              memo_id = COALESCE(memo_id, io_memo_id)
+          WHERE user_id = o_requester_id
+            AND id = ANY(i_files);
       END IF;
-      
+
     END IF;
     -- are we deleting an existing memo?
     -- does the group id belong to the memo owner?
     -- is the memo any different?
     -- does it belong to this user?
     -- write the old version to history
-  END; 
+  END;
 $$;
 
 
@@ -813,6 +878,25 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: account_tokens; Type: TABLE; Schema: public; Owner: organizator_prod
+--
+
+CREATE TABLE public.account_tokens (
+    token_hash bytea NOT NULL,
+    user_id integer NOT NULL,
+    purpose text NOT NULL,
+    email text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    CONSTRAINT account_tokens_email_for_verify CHECK (((purpose <> 'verify_email'::text) OR (email IS NOT NULL))),
+    CONSTRAINT account_tokens_purpose_check CHECK ((purpose = ANY (ARRAY['password_reset'::text, 'verify_email'::text])))
+);
+
+
+ALTER TABLE public.account_tokens OWNER TO organizator_prod;
+
+--
 -- Name: chat_favourites; Type: TABLE; Schema: public; Owner: organizator_prod
 --
 
@@ -858,6 +942,7 @@ CREATE TABLE public.chat_notification_prefs (
     frequency text DEFAULT 'instant'::text NOT NULL,
     email text,
     updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    muted_until timestamp with time zone,
     CONSTRAINT chat_notification_prefs_frequency_check CHECK ((frequency = ANY (ARRAY['instant'::text, 'off'::text]))),
     CONSTRAINT chat_notification_prefs_method_check CHECK ((method = ANY (ARRAY['none'::text, 'web'::text, 'email'::text])))
 );
@@ -1012,7 +1097,8 @@ CREATE TABLE public.filestore (
     user_id integer NOT NULL,
     filename character varying(255),
     memo_group_id integer,
-    uploaded_on bigint
+    uploaded_on bigint,
+    memo_id integer
 );
 
 
@@ -1573,7 +1659,9 @@ CREATE TABLE public.users (
     mobile character varying(255),
     pbkdf2 bytea,
     salt bytea,
-    password_hash text
+    password_hash text,
+    email text,
+    email_verified boolean DEFAULT false NOT NULL
 );
 
 ALTER TABLE ONLY public.users FORCE ROW LEVEL SECURITY;
@@ -1712,6 +1800,14 @@ ALTER TABLE ONLY public.user_group_detail ALTER COLUMN id SET DEFAULT nextval('p
 --
 
 ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_id_seq'::regclass);
+
+
+--
+-- Name: account_tokens account_tokens_pkey; Type: CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.account_tokens
+    ADD CONSTRAINT account_tokens_pkey PRIMARY KEY (token_hash);
 
 
 --
@@ -1987,6 +2083,20 @@ ALTER TABLE ONLY public.users
 
 
 --
+-- Name: account_tokens_expires_at_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX account_tokens_expires_at_idx ON public.account_tokens USING btree (expires_at);
+
+
+--
+-- Name: account_tokens_user_purpose_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX account_tokens_user_purpose_idx ON public.account_tokens USING btree (user_id, purpose);
+
+
+--
 -- Name: chat_favourites_favourite_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
 --
 
@@ -2026,6 +2136,13 @@ CREATE INDEX fileshare_acl_file_id_idx ON public.fileshare_acl USING btree (file
 --
 
 CREATE INDEX fileshare_acl_user_id_idx ON public.fileshare_acl USING btree (user_id);
+
+
+--
+-- Name: filestore_memo_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX filestore_memo_id_idx ON public.filestore USING btree (memo_id);
 
 
 --
@@ -2134,6 +2251,13 @@ CREATE INDEX user_group_detail_user_id_idx ON public.user_group_detail USING btr
 
 
 --
+-- Name: users_email_unique; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE UNIQUE INDEX users_email_unique ON public.users USING btree (lower(email)) WHERE ((email IS NOT NULL) AND (email <> ''::text));
+
+
+--
 -- Name: message_recipients chat_recipient_matches_message; Type: TRIGGER; Schema: public; Owner: organizator_prod
 --
 
@@ -2145,6 +2269,14 @@ CREATE TRIGGER chat_recipient_matches_message BEFORE INSERT OR UPDATE ON public.
 --
 
 CREATE TRIGGER memo_owner_only_columns BEFORE UPDATE ON public.memo FOR EACH ROW EXECUTE FUNCTION public.memo_owner_only_columns();
+
+
+--
+-- Name: account_tokens account_tokens_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.account_tokens
+    ADD CONSTRAINT account_tokens_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -2217,6 +2349,14 @@ ALTER TABLE ONLY public.fileshare_acl
 
 ALTER TABLE ONLY public.filestore
     ADD CONSTRAINT filestore_memo_group_id_fkey FOREIGN KEY (memo_group_id) REFERENCES public.memo_group(id);
+
+
+--
+-- Name: filestore filestore_memo_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.filestore
+    ADD CONSTRAINT filestore_memo_id_fkey FOREIGN KEY (memo_id) REFERENCES public.memo(id) ON DELETE SET NULL;
 
 
 --
@@ -2664,6 +2804,14 @@ GRANT ALL ON FUNCTION public.chat_push_forget(p_endpoint text) TO organizator_pr
 
 
 --
+-- Name: FUNCTION memo_delete(i_memo_id integer, i_delete_files boolean); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.memo_delete(i_memo_id integer, i_delete_files boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.memo_delete(i_memo_id integer, i_delete_files boolean) TO organizator_prod;
+
+
+--
 -- Name: FUNCTION memo_stats(); Type: ACL; Schema: public; Owner: organizator_stats
 --
 
@@ -2697,5 +2845,5 @@ GRANT SELECT ON TABLE public.users TO organizator_stats;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict ZiVcXsUjn5HdHF3vIUQWajcaZchVFajjliF2gJa7lOGbV2w4GkBQ11YMN9H5i1t
+\unrestrict N9HJ7K6BleHWwavahqn86jWFEV1XThBpAEH0P0AZ4QOJnYZoGUeCBbNXf46VPed
 

@@ -35,4 +35,19 @@ describe("rendering a note", () => {
     expect(load_markdown()).to.equal(first);
     await first;
   });
+
+  it("should open app links in the same tab and outside links in a new one", async () => {
+    await load_markdown();
+    const origin = window.location.origin;
+    const internal = render_markdown(
+      `[memo](${origin}/memo/7) [file](/files/a.pdf) [outside](https://example.com/page)`
+    );
+    expect(internal).not.to.be.null;
+    expect(internal).to.contain(`href="${origin}/memo/7"`);
+    expect(internal).to.contain('href="/files/a.pdf"');
+    expect(internal).to.contain('href="https://example.com/page" target="_blank"');
+    // Same-origin and relative links have no new-tab target or rel; only the external one does.
+    expect(internal?.match(/target="_blank"/g)).to.have.lengthOf(1);
+    expect(internal?.match(/rel="noopener noreferrer"/g)).to.have.lengthOf(1);
+  });
 });

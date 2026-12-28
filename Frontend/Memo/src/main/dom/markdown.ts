@@ -25,7 +25,7 @@ const rendered = new Map<string, string>();
 /// waits on the same load; a load that failed is not remembered, so the next one tries again.
 export const load_markdown = (): Promise<void> => {
   loading ??= wasm_ready().then(() => {
-    renderer = markdown => process_markdown(markdown, 0);
+    renderer = markdown => process_markdown(markdown, 0, window.location.origin);
   });
   return loading;
 };

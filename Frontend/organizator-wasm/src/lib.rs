@@ -64,11 +64,19 @@ pub fn truncate_base64(text: &str, base_64_limit: usize) -> String {
 }
 
 #[wasm_bindgen]
-pub fn process_markdown(markdown_input: &str, base_64_limit: usize) -> String {
+pub fn process_markdown(
+    markdown_input: &str,
+    base_64_limit: usize,
+    origin: Option<String>,
+) -> String {
+    let origin = origin.as_deref();
     if base_64_limit < 1 {
-        transform_markdown(markdown_input)
+        markdown::process_markdown_with_origin(markdown_input, origin)
     } else {
-        transform_markdown(&memo::truncate_base64(markdown_input, base_64_limit))
+        markdown::process_markdown_with_origin(
+            &memo::truncate_base64(markdown_input, base_64_limit),
+            origin,
+        )
     }
 }
 

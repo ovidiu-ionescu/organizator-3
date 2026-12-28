@@ -594,7 +594,7 @@ export class MemoHistory extends HTMLElement {
     // body of one, and is shown as it was typed rather than as markdown prose.
     let markdown = text;
     if (!markdown.startsWith("#")) markdown = "```\n" + markdown + "\n```";
-    const html = process_markdown(markdown, 16);
+    const html = process_markdown(markdown, 16, window.location.origin);
     this.rendered.set(text, html);
     return html;
   }

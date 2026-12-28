@@ -20,5 +20,5 @@ export async function load_markdown(): Promise<void> {
 
 export function render_markdown(markdown: string): string | null {
   if (!ready) return null;
-  return process_markdown(markdown, 0);
+  return process_markdown(markdown, 0, window.location.origin);
 }

@@ -13,6 +13,10 @@ enum CustomBlocks {
 }
 
 pub fn process_markdown(markdown: &str) -> String {
+    process_markdown_with_origin(markdown, None)
+}
+
+pub fn process_markdown_with_origin(markdown: &str, origin: Option<&str>) -> String {
     // Set up options and parser. Strikethroughs are not part of the CommonMark standard
     // and we therefore must enable it explicitly.
     let mut options = Options::empty();
@@ -29,7 +33,7 @@ pub fn process_markdown(markdown: &str) -> String {
             dest_url,
             title,
             id: _,
-        }) => Event::Html(process_link(dest_url, title)),
+        }) => Event::Html(process_link(dest_url, title, origin)),
         Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref label))) => match label.as_ref() {
             "barcode128" => {
                 in_custom_block = CustomBlocks::Code128;
@@ -67,13 +71,67 @@ pub fn process_markdown(markdown: &str) -> String {
     ammonia_clean(&html_output)
 }
 
-fn process_link<'a>(dest_url: CowStr, title: CowStr) -> CowStr<'a> {
+/// The byte offset of the `:` ending a URL scheme, when there is one.
+///
+/// This follows the URL syntax's scheme rule: an ASCII letter followed by letters, digits and
+/// `+`, `-` or `.`. A relative path such as `memo/42` or `$$$filestore` has no scheme and so is
+/// left to be resolved against the page's own address.
+fn scheme_end(url: &str) -> Option<usize> {
+    let mut chars = url.char_indices();
+    let (_, first) = chars.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    for (idx, c) in chars {
+        if c == ':' {
+            return Some(idx);
+        }
+        if !(c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.') {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether a link points at something served by this app rather than at another site.
+///
+/// Relative links are always local. A URL with a scheme is local only when the browser's origin
+/// was passed in and its scheme and host match it; `//host/path` is another site's protocol-
+/// relative URL and stays external. Same-origin links, including the absolute memo URLs produced
+/// by the copy-link button, then open in this tab, so the browser's back button returns to the
+/// memo the reader came from instead of leaving a tab behind.
+fn is_internal_link(url: &str, origin: Option<&str>) -> bool {
+    if url.starts_with("//") {
+        return false;
+    }
+    if scheme_end(url).is_none() {
+        return true;
+    }
+    let Some(origin) = origin else {
+        return false;
+    };
+    let origin = origin.trim_end_matches('/');
+    if origin.is_empty() || url.len() < origin.len() || !url.is_char_boundary(origin.len()) {
+        return false;
+    }
+    if !url[..origin.len()].eq_ignore_ascii_case(origin) {
+        return false;
+    }
+    let rest = &url[origin.len()..];
+    rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#')
+}
+
+fn process_link<'a>(dest_url: CowStr, title: CowStr, origin: Option<&str>) -> CowStr<'a> {
     let mut result = String::with_capacity(512);
     result.push_str("<a href=\"");
     if escape_href(&mut result, &dest_url).is_err() {
         return "".into();
     }
-    result.push_str("\" target=\"_blank\" rel=\"noreferrer");
+    if is_internal_link(&dest_url, origin) {
+        result.push('"');
+    } else {
+        result.push_str("\" target=\"_blank\" rel=\"noopener noreferrer");
+    }
     if !title.is_empty() {
         result.push_str("\" title=\"");
         if escape_html(&mut result, &title).is_err() {
@@ -189,6 +247,12 @@ fn ammonia_clean(html: &str) -> String {
     cleaner
         .add_tags(svg_tags)
         .add_generic_attributes(svg_attrs)
+        // The rel attribute belongs only to links opened in another tab. Ammonia's default adds
+        // noopener noreferrer to every link; disabling that lets the same-tab internal links keep
+        // no rel, while process_link puts it on the external ones and the sanitizer allows it only
+        // with that exact value.
+        .link_rel(None)
+        .add_tag_attribute_values("a", "rel", &["noopener noreferrer"])
         // Explicitly allow the 'id' attribute only on SVGs if you want to allow
         // internal referencing (e.g., gradients) - but be careful with ID collisions!
         .add_tag_attributes("g", &["id"])
@@ -247,5 +311,38 @@ info@annemariedietist.nl\
         let html = process_markdown(markdown);
         println!("{}", html);
         assert!(html.contains(r#"<input disabled="" type="checkbox" checked="""#));
+    }
+
+    #[test]
+    fn test_internal_links_open_in_same_tab() {
+        let origin = Some("https://organizator.ro");
+        let internal_links = [
+            "[memo](/memo/42)",
+            "[memo](https://organizator.ro/memo/42)",
+            "[file](/files/72788a8d-1c70-462b-90b9-5d9527c0f4c6.pdf)",
+            "[synthetic]($$$filestore)",
+            "[section](#part)",
+        ];
+        for markdown in internal_links {
+            let html = process_markdown_with_origin(markdown, origin);
+            assert!(
+                !html.contains(r#"target="_blank""#),
+                "expected {markdown} to stay in the same tab, got: {html}"
+            );
+            assert!(
+                !html.contains(r#"noopener noreferrer"#) && !html.contains(r#"rel="#),
+                "expected {markdown} to have no rel, got: {html}"
+            );
+        }
+
+        let external = process_markdown_with_origin("[web](https://example.com/page)", origin);
+        assert!(external.contains(r#"target="_blank""#));
+        assert!(external.contains(r#"rel="noopener noreferrer""#));
+        let other_site = process_markdown_with_origin(
+            "[pillow](https://pillow.organizator.ro/memo/42)",
+            origin,
+        );
+        assert!(other_site.contains(r#"target="_blank""#));
+        assert!(other_site.contains(r#"rel="noopener noreferrer""#));
     }
 }

@@ -23,9 +23,13 @@ const local_prefixes = ["/memo/", "/journal"];
 const routerInterceptor = (evt) => {
   // konsole.log('Router interceptor, got event', evt);
   // check if we are trying to navigate via a href
-  const target = evt.target;
-  // console.log(target);
-  if (target.nodeName.toLowerCase() === "a") {
+  const path = typeof evt.composedPath === "function" ? evt.composedPath() : [evt.target];
+  const target = path.find(
+    (node: EventTarget): node is HTMLAnchorElement => node instanceof HTMLAnchorElement
+  );
+  // A link can be inside a component's shadow root, where evt.target is the host element rather
+  // than the anchor; composedPath still carries the anchor itself.
+  if (target) {
     // is it local ?
     const match = local_prefixes.find((pref) =>
       target.pathname.startsWith(pref)

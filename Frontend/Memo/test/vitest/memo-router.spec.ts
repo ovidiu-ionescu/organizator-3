@@ -496,3 +496,32 @@ describe("The memo history route", () => {
     expect(document.getElementById("memoTitles")?.style.display).to.equal("none");
   });
 });
+
+describe("Local links inside a shadow root", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    history.replaceState(null, "", "/");
+  });
+
+  it("should route them through the app instead of loading a new document", () => {
+    document.body.innerHTML = `
+      <section id="singleMemo" page></section>
+      <section id="journal" page></section>`;
+    history.pushState(null, "", "/memo/7");
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    const link = document.createElement("a");
+    link.href = "/journal";
+    shadow.appendChild(link);
+
+    link.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, composed: true, cancelable: true })
+    );
+
+    expect(window.location.pathname).to.equal("/journal");
+    expect(document.getElementById("journal")?.style.display).to.equal("");
+    expect(document.getElementById("singleMemo")?.style.display).to.equal("none");
+  });
+});
