@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict N9HJ7K6BleHWwavahqn86jWFEV1XThBpAEH0P0AZ4QOJnYZoGUeCBbNXf46VPed
+\restrict ZyQlJKFyRedw7BjfMjo9dF2VLEXwu7CdCaFDItk03h2gTHUa3ff98j64Ls4OCTK
 
 -- Dumped from database version 18.3 (Debian 18.3-1.pgdg13+1)
 -- Dumped by pg_dump version 18.3 (Debian 18.3-1.pgdg13+1)
@@ -1098,7 +1098,8 @@ CREATE TABLE public.filestore (
     filename character varying(255),
     memo_group_id integer,
     uploaded_on bigint,
-    memo_id integer
+    memo_id integer,
+    odate_id integer
 );
 
 
@@ -2146,6 +2147,13 @@ CREATE INDEX filestore_memo_id_idx ON public.filestore USING btree (memo_id);
 
 
 --
+-- Name: filestore_odate_id_idx; Type: INDEX; Schema: public; Owner: organizator_prod
+--
+
+CREATE INDEX filestore_odate_id_idx ON public.filestore USING btree (odate_id);
+
+
+--
 -- Name: fki_memo_group_foreign_key; Type: INDEX; Schema: public; Owner: organizator_prod
 --
 
@@ -2357,6 +2365,14 @@ ALTER TABLE ONLY public.filestore
 
 ALTER TABLE ONLY public.filestore
     ADD CONSTRAINT filestore_memo_id_fkey FOREIGN KEY (memo_id) REFERENCES public.memo(id) ON DELETE SET NULL;
+
+
+--
+-- Name: filestore filestore_odate_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: organizator_prod
+--
+
+ALTER TABLE ONLY public.filestore
+    ADD CONSTRAINT filestore_odate_id_fkey FOREIGN KEY (odate_id) REFERENCES public.odate(id) ON DELETE SET NULL;
 
 
 --
@@ -2845,5 +2861,5 @@ GRANT SELECT ON TABLE public.users TO organizator_stats;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict N9HJ7K6BleHWwavahqn86jWFEV1XThBpAEH0P0AZ4QOJnYZoGUeCBbNXf46VPed
+\unrestrict ZyQlJKFyRedw7BjfMjo9dF2VLEXwu7CdCaFDItk03h2gTHUa3ff98j64Ls4OCTK
 

@@ -8,7 +8,8 @@
  * it was written, which is worth reading and is not nothing.
  */
 import konsole from "./console_log.js";
-import type {Odate, OdateLocation, OdateType} from "./odate_api.js";
+import {attachment_url, is_image_attachment} from "./odate_api.js";
+import type {Odate, OdateFile, OdateLocation, OdateType} from "./odate_api.js";
 // The form a row turns into while it is being changed: the same element the page uses for a new
 // entry, put where the entry is rather than at the top of the page.
 import "./odate-form.js";
@@ -111,6 +112,88 @@ const template = `
     .notes { margin: 0.2rem 0; overflow-wrap: anywhere; }
     .notes > :first-child { margin-top: 0; }
     .notes > :last-child { margin-bottom: 0; }
+    /* Attachments under the note: images are shown as thumbnails that open the full picture, and
+       other files as named links that download them. They wrap rather than widen the row. */
+    .attachments {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: flex-start;
+      margin: 0.35rem 0;
+    }
+    .attachment-image {
+      display: block;
+      line-height: 0;
+      border: 1px solid var(--memo-border, grey);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .attachment-image img {
+      display: block;
+      max-width: min(100%, 16rem);
+      max-height: 12rem;
+      width: auto;
+      height: auto;
+      object-fit: cover;
+    }
+    .attachment-file {
+      display: inline-block;
+      padding: 0.15rem 0.4rem;
+      border: 1px solid var(--memo-border, grey);
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+    /* A full-screen view of an attached picture. The thumbnail opens this rather than a new tab:
+       in an installed app a new tab can have no browser controls and therefore no way back. */
+    .image-viewer {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      max-width: none;
+      max-height: none;
+      margin: 0;
+      padding: 0;
+      border: none;
+      background: rgba(0, 0, 0, 0.92);
+      color: var(--memo-fg, white);
+    }
+    .image-viewer[open] {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .image-viewer::backdrop {
+      background: rgba(0, 0, 0, 0.85);
+    }
+    .image-viewer img {
+      box-sizing: border-box;
+      max-width: 100%;
+      max-height: 100%;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right)
+        env(safe-area-inset-bottom) env(safe-area-inset-left);
+      object-fit: contain;
+    }
+    .image-viewer-close {
+      position: absolute;
+      top: max(0.6rem, env(safe-area-inset-top));
+      right: max(0.6rem, env(safe-area-inset-right));
+      z-index: 1;
+      display: inline-grid;
+      place-items: center;
+      width: 2.75rem;
+      height: 2.75rem;
+      padding: 0;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 50%;
+      background: rgba(18, 28, 40, 0.9);
+      color: var(--memo-fg, white);
+      cursor: pointer;
+    }
+    .image-viewer-close svg {
+      width: 1.3rem;
+      height: 1.3rem;
+    }
     /* Where the entry is and what kind it is. It is optional, and what is above it is prose — a
        note can be any number of lines — so it has to read as something other than the note's last
        paragraph. A rule over it said that too, and read as a line the page had drawn across the
@@ -191,6 +274,14 @@ const template = `
   <h2 id="heading">Coming up</h2>
   <p class="muted" id="state" hidden></p>
   <ul id="entries"></ul>
+  <dialog id="image_viewer" class="image-viewer" aria-label="Image">
+    <button id="image_viewer_close" class="image-viewer-close" type="button" aria-label="Close image" title="Close image">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"></path>
+      </svg>
+    </button>
+    <img id="image_viewer_image" alt="">
+  </dialog>
 `;
 
 export class CalendarList extends HTMLElement {
@@ -219,6 +310,23 @@ export class CalendarList extends HTMLElement {
   private async initialize(): Promise<void> {
     const shadow = this.attachShadow({mode: "open"});
     shadow.innerHTML = template;
+
+    const viewer = shadow.querySelector<HTMLDialogElement>("#image_viewer");
+    const close_viewer = shadow.querySelector<HTMLButtonElement>("#image_viewer_close");
+    close_viewer?.addEventListener("click", () => viewer?.close());
+    viewer?.addEventListener("click", event => {
+      // Only the backdrop/letterbox; a tap on the picture itself is not a request to leave.
+      if (event.target === viewer) viewer.close();
+    });
+    viewer?.addEventListener("keydown", event => {
+      if (event.key === "Escape") viewer.close();
+    });
+    viewer?.addEventListener("close", () => {
+      const image = shadow.querySelector<HTMLImageElement>("#image_viewer_image");
+      if (image === null) return;
+      image.removeAttribute("src");
+      image.alt = "";
+    });
 
     // The renderer is a megabyte of wasm and arrives after this list has been drawn the first time,
     // so a note is on screen as its own text until then — and drawn again, once, when it is ready.
@@ -381,6 +489,7 @@ export class CalendarList extends HTMLElement {
     row.append(what);
 
     if (entry.memo_text) row.append(this.draw_notes(entry.memo_text));
+    if ((entry.files ?? []).length > 0) row.append(this.draw_files(entry.files ?? []));
 
     if (entry.location !== null || entry.type !== null) {
       const about = document.createElement("div");
@@ -500,6 +609,55 @@ export class CalendarList extends HTMLElement {
       form.is_saving = this.saving;
     }
     return this.editing_form;
+  }
+
+  private draw_files(files: OdateFile[]): HTMLElement {
+    const attachments = document.createElement("div");
+    attachments.className = "attachments";
+    for (const file of files) {
+      const url = attachment_url(file);
+      const name = file.filename ?? "file";
+      const link = document.createElement("a");
+      link.href = url;
+      link.title = name;
+      if (is_image_attachment(file)) {
+        link.className = "attachment-image";
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.addEventListener("click", event => {
+          // The link stays for long-press/open-in-new-tab; a plain click opens the page's viewer.
+          event.preventDefault();
+          this.open_image(url, name);
+        });
+        const img = document.createElement("img");
+        img.src = url;
+        img.alt = name;
+        img.loading = "lazy";
+        link.append(img);
+      } else {
+        link.className = "attachment-file";
+        link.setAttribute("download", name);
+        link.textContent = name;
+      }
+      attachments.append(link);
+    }
+    return attachments;
+  }
+
+  private open_image(url: string, alt: string): void {
+    const shadow = this.shadowRoot;
+    if (shadow === null) return;
+    const viewer = shadow.querySelector<HTMLDialogElement>("#image_viewer");
+    const image = shadow.querySelector<HTMLImageElement>("#image_viewer_image");
+    const close = shadow.querySelector<HTMLButtonElement>("#image_viewer_close");
+    if (viewer === null || image === null || close === null) return;
+
+    viewer.setAttribute("aria-label", alt === "" ? "Image" : alt);
+    image.src = url;
+    image.alt = alt;
+    if (typeof viewer.showModal === "function") viewer.showModal();
+    else viewer.setAttribute("open", "");
+    close.focus();
   }
 
   private draw_notes(note: string): HTMLElement {

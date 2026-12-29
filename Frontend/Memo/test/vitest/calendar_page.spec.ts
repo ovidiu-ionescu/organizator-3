@@ -132,6 +132,65 @@ describe("the calendar page", () => {
     expect(paths).to.include.members(["GET /odates", "GET /locations", "GET /odate_types"]);
   });
 
+  it("should show the images and files attached to an entry", async () => {
+    const image_id = "11111111-1111-4111-8111-111111111111";
+    const pdf_id = "22222222-2222-4222-8222-222222222222";
+    server({
+      odates: [
+        entry({
+          files: [
+            {id: image_id, filename: "photo.png"},
+            {id: pdf_id, filename: "letter.pdf"},
+          ],
+        }),
+      ],
+      locations: [office],
+      types: [],
+    });
+    mount();
+    await loaded();
+
+    const image = list().querySelector<HTMLImageElement>(".attachment-image img")!;
+    expect(image.getAttribute("src")).to.equal(`/files/${image_id}.png`);
+    expect(image.alt).to.equal("photo.png");
+    const image_link = list().querySelector<HTMLAnchorElement>(".attachment-image")!;
+    expect(image_link.getAttribute("target")).to.equal("_blank");
+    expect(image_link.getAttribute("rel")).to.equal("noopener noreferrer");
+
+    const file = list().querySelector<HTMLAnchorElement>(".attachment-file")!;
+    expect(file.getAttribute("href")).to.equal(`/files/${pdf_id}.pdf`);
+    expect(file.getAttribute("download")).to.equal("letter.pdf");
+    expect(file.textContent).to.equal("letter.pdf");
+  });
+
+  it("should open an attached image in a viewer that closes with its X button", async () => {
+    const image_id = "11111111-1111-4111-8111-111111111111";
+    server({
+      odates: [entry({files: [{id: image_id, filename: "photo.png"}]})],
+      locations: [office],
+      types: [],
+    });
+    mount();
+    await loaded();
+
+    list().querySelector<HTMLAnchorElement>(".attachment-image")!.click();
+
+    const viewer = list().querySelector<HTMLDialogElement>("#image_viewer")!;
+    expect(viewer.hasAttribute("open")).to.equal(true);
+    const image = list().querySelector<HTMLImageElement>("#image_viewer_image")!;
+    expect(image.getAttribute("src")).to.equal(`/files/${image_id}.png`);
+    expect(image.alt).to.equal("photo.png");
+
+    const close = list().querySelector<HTMLButtonElement>("#image_viewer_close")!;
+    expect(close.getAttribute("aria-label")).to.equal("Close image");
+    close.click();
+
+    await vi.waitFor(() => {
+      expect(viewer.hasAttribute("open")).to.equal(false);
+      expect(image.hasAttribute("src")).to.equal(false);
+    });
+  });
+
   it("should start an entry from an event shared to the app", async () => {
     // What the Android share sheet puts in the URL: the sharing app's title and text, and the
     // calendar link it shared, which is the part that knows when the event is.
@@ -499,6 +558,8 @@ describe("the calendar page", () => {
       start_time: start,
       end_time: end,
       description: "Dentist",
+      // A saved entry always sends its attachment list; here it had none.
+      files: [],
     });
   });
 
@@ -675,7 +736,13 @@ describe("the calendar page", () => {
   });
 
   it("should duplicate an entry by the chosen interval, skipping only copies of it that are there", async () => {
-    const base = entry({id: 1, start_time: at(1, 10), end_time: at(1, 11), description: "Dentist"});
+    const base = entry({
+      id: 1,
+      start_time: at(1, 10),
+      end_time: at(1, 11),
+      description: "Dentist",
+      files: [{id: "11111111-1111-4111-8111-111111111111", filename: "scan.png"}],
+    });
     // A copy from an earlier duplication: one week after the base.
     const already = entry({id: 2, start_time: at(8, 10), end_time: at(8, 11), description: "Dentist"});
     // Something else at the second week's slot: same time, a different description. It is not a
@@ -729,6 +796,8 @@ describe("the calendar page", () => {
     await vi.waitFor(() => expect(posted.length).to.equal(2));
     expect(posted.map(one => one.start_time)).to.deep.equal([at(15, 10), at(22, 10)]);
     expect(posted.every(one => one.description === "Dentist")).to.equal(true);
+    // Files belong to the original entry, so none of the copies is asked to carry any.
+    expect(posted.every(one => !("files" in one))).to.equal(true);
 
     // The message names the date that was passed over, not just how many there were, and it is
     // under the buttons of the form that asked — not in the page's line at the top.

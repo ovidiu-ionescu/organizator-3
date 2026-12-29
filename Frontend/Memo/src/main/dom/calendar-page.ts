@@ -669,8 +669,11 @@ export class CalendarPage extends HTMLElement {
     this.draw();
 
     const {entry, count, unit} = request;
-    const times = repeated_times(entry.start_time, entry.end_time, count, unit);
-    const what = entry.description ?? "entry";
+    // A copy carries the entry's fields, never its files: they belong to the original.
+    const entry_without_files: NewOdate = {...entry};
+    delete entry_without_files.files;
+    const times = repeated_times(entry_without_files.start_time, entry_without_files.end_time, count, unit);
+    const what = entry_without_files.description ?? "entry";
     let created = 0;
 
     try {
@@ -688,11 +691,15 @@ export class CalendarPage extends HTMLElement {
       const skipped_at: number[] = [];
 
       for (const at of times) {
-        if (occupied.has(copy_key(at.start_time, entry.description))) {
+        if (occupied.has(copy_key(at.start_time, entry_without_files.description))) {
           skipped_at.push(at.start_time);
           continue;
         }
-        await api.create_odate({...entry, start_time: at.start_time, end_time: at.end_time});
+        await api.create_odate({
+          ...entry_without_files,
+          start_time: at.start_time,
+          end_time: at.end_time,
+        });
         created++;
       }
 

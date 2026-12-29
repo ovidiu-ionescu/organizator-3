@@ -29,6 +29,18 @@ export interface OdateLocation extends OdatePlace {
 
 export type OdateType = Named;
 
+/// One file attached to an entry. `id` is the filestore UUID; `filename` is the name it was
+/// uploaded with. The stored name on disk is the UUID plus the same extension, which is what
+/// /files/ serves.
+export interface OdateFile {
+  id: string;
+  filename: string | null;
+  /// A URL to use instead of deriving one from id and filename. Only an upload answer carries
+  /// it: the saved name is known there, and deriving it again would need the original extension
+  /// to match exactly.
+  url?: string;
+}
+
 export interface Odate {
   id: number;
   /// Epoch milliseconds, as the column stores them.
@@ -40,6 +52,8 @@ export interface Odate {
   memo_text: string | null;
   location: OdatePlace | null;
   type: Named | null;
+  /// Absent only when talking to an older server that did not return the field yet.
+  files?: OdateFile[];
 }
 
 export interface NewOdate {
@@ -49,7 +63,95 @@ export interface NewOdate {
   memo_text?: string;
   location_id?: number;
   type?: number;
+  /// The ids of the files attached to the entry. Absent leaves attachments alone on update; an
+  /// empty array removes them. The form sends an array when changing an entry, and omits it
+  /// when adding one without files.
+  files?: string[];
 }
+
+/// The extension the upload endpoint saved under: the part after the last dot, except for a
+/// leading dot or a trailing one, which Rust's Path::extension treats as no extension.
+const extension_of = (filename: string): string => {
+  const dot = filename.lastIndexOf(".");
+  return dot > 0 && dot < filename.length - 1 ? filename.slice(dot + 1) : "";
+};
+
+/** Where /files/ serves the given attachment. */
+export const attachment_url = (file: OdateFile): string => {
+  if (file.url !== undefined) return file.url;
+  const extension = file.filename === null ? "" : extension_of(file.filename);
+  return extension === ""
+    ? `/files/${file.id}`
+    : `/files/${file.id}.${encodeURIComponent(extension)}`;
+};
+
+const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "avif", "ico"]);
+
+/** Whether the browser can draw the attachment as an image. */
+export const is_image_attachment = (file: OdateFile): boolean => {
+  let extension = extension_of(file.filename ?? "");
+  if (extension === "" && file.url !== undefined) {
+    const path = file.url.split(/[?#]/)[0];
+    const dot = path.lastIndexOf(".");
+    if (dot >= 0) extension = path.slice(dot + 1);
+  }
+  return IMAGE_EXTENSIONS.has(extension.toLowerCase());
+};
+
+/** Upload one file to the file store without linking it to anything yet. */
+export const upload_odate_file = async (file: File): Promise<OdateFile> => {
+  const body = new FormData();
+  body.append("myFile", file);
+  body.append("end_parameter", "2");
+
+  let response: Response;
+  try {
+    response = await fetch("/organizator/upload", {
+      method: "PUT",
+      body,
+      credentials: "include",
+      mode: "cors",
+      headers: {
+        Accept: "application/json",
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+        "X-Requested-With": "XMLHttpRequest",
+        "x-organizator-client-version": "3",
+      },
+    });
+  } catch (e) {
+    konsole.log("Could not reach the server for /organizator/upload", e);
+    throw new ServerRefusal(0, null);
+  }
+
+  if (response.status === 401) throw new UnauthenticatedError();
+
+  if (!response.ok) {
+    const reason = await server_reason(response);
+    konsole.log(`PUT /organizator/upload answered ${response.status}${reason ? `: ${reason}` : ""}`);
+    throw new ServerRefusal(response.status, reason);
+  }
+
+  let payload: {file?: {id?: string; filename?: string; original_filename?: string}};
+  try {
+    payload = (await response.json()) as typeof payload;
+  } catch (e) {
+    konsole.log("Upload answered with a body that is not JSON", e);
+    throw new ServerRefusal(response.status, null);
+  }
+
+  const saved = payload.file?.filename;
+  if (saved === undefined || saved === "") {
+    throw new ServerRefusal(response.status, null);
+  }
+  const id = payload.file?.id ?? saved.split(".")[0];
+  const original = payload.file?.original_filename ?? file.name;
+  return {
+    id,
+    filename: original,
+    url: `/files/${encodeURIComponent(saved)}`,
+  };
+};
 
 /// What the search fields send: a stretch of time, a text search, or both.
 export interface OdateSearch {

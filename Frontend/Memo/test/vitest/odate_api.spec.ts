@@ -185,4 +185,56 @@ describe("the calendar's calls", () => {
       "Could not save the entry."
     );
   });
+
+  it("should build attachment addresses from the stored id and original name", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+
+    // The extension is kept as uploaded because disk names are case-sensitive.
+    expect(api.attachment_url({id, filename: "photo.PNG"})).to.equal(`/files/${id}.PNG`);
+    // No extension, a leading dot or a trailing dot all mean the saved name is the bare UUID.
+    expect(api.attachment_url({id, filename: "notes"})).to.equal(`/files/${id}`);
+    expect(api.attachment_url({id, filename: ".env"})).to.equal(`/files/${id}`);
+    expect(api.attachment_url({id, filename: "notes."})).to.equal(`/files/${id}`);
+    expect(api.attachment_url({id, filename: null})).to.equal(`/files/${id}`);
+    // An upload's saved name is authoritative when present.
+    expect(api.attachment_url({id, filename: "photo.PNG", url: "/files/saved.png"})).to.equal(
+      "/files/saved.png"
+    );
+
+    expect(api.is_image_attachment({id, filename: "photo.PNG"})).to.equal(true);
+    expect(api.is_image_attachment({id, filename: "letter.pdf"})).to.equal(false);
+    expect(api.is_image_attachment({id, filename: null, url: "/files/saved.webp"})).to.equal(true);
+  });
+
+  it("should upload an attachment and report the UUID, original name and stored URL", async () => {
+    const id = "44444444-4444-4444-8444-444444444444";
+    let sent: RequestInit | undefined;
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+      sent = init;
+      return answer({
+        file: {id, filename: `${id}.png`, original_filename: "photo.png"},
+        requester,
+      });
+    });
+
+    const file = new File(["picture"], "photo.png", {type: "image/png"});
+    const uploaded = await api.upload_odate_file(file);
+
+    expect(uploaded).to.deep.equal({
+      id,
+      filename: "photo.png",
+      url: `/files/${id}.png`,
+    });
+    expect(sent?.method).to.equal("PUT");
+    expect(sent?.credentials).to.equal("include");
+    const body = sent?.body as FormData;
+    expect(body).to.be.instanceOf(FormData);
+    expect((body.get("myFile") as File).name).to.equal("photo.png");
+  });
+
+  it("should tell a session that is gone while uploading", async () => {
+    vi.stubGlobal("fetch", async () => new Response("", {status: 401}));
+    const failure = await api.upload_odate_file(new File(["x"], "x.txt")).catch((e: unknown) => e);
+    expect(failure).to.be.instanceOf(UnauthenticatedError);
+  });
 });

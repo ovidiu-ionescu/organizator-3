@@ -437,6 +437,8 @@ macro_rules! response_with_requester {
 
 #[derive(serde::Serialize, Debug, ToSchema)]
 pub struct UploadResponse {
+    /// The filestore id, which is also the UUID part of the saved filename.
+    pub id: Uuid,
     pub filename: String,
     pub original_filename: String,
 }

@@ -7,6 +7,7 @@
 -- $5 memo_text
 -- $6 location_id, or NULL
 -- $7 odate_type id, or NULL
+-- $8 file ids (uuid[]), or NULL — NULL leaves the attachments as they are; an array replaces them
 --
 -- The whole entry, not a field of it: the form that sends this holds every field anyway, so a
 -- caller that knows which parts changed would be a second way of saying the same thing, with
@@ -22,6 +23,12 @@
 -- An entry that is not the caller's is refused as though it did not exist, so a caller cannot
 -- find out which ids belong to other people by trying to change them. The location and the type
 -- have to be the caller's own for the reason create_odate.sql gives.
+--
+-- Files are replaced as a set when an array is given: files named in it are linked to this entry
+-- and files previously linked to it but no longer named are unlinked. A file may only be named
+-- when it is the caller's own and is either free or already linked to this entry; anything else
+-- refuses the whole update, so neither the entry nor any attachment changes. A NULL (a caller
+-- that did not send the field at all) leaves the attachments untouched.
 
 WITH requested AS (
   SELECT
@@ -30,7 +37,8 @@ WITH requested AS (
     $4::TEXT AS description,
     $5::TEXT AS memo_text,
     $6::INTEGER AS location_id,
-    $7::INTEGER AS type_id
+    $7::INTEGER AS type_id,
+    $8::UUID[] AS file_ids
 ),
 current_user_row AS (
   SELECT (current_setting('organizator.current_user'))::INTEGER AS user_id
@@ -55,6 +63,26 @@ own_type AS (
   WHERE odate_type.id = requested.type_id
     AND odate_type.user_id = (SELECT user_id FROM current_user_row)
 ),
+requested_files AS (
+  SELECT DISTINCT file.id
+  FROM requested
+  CROSS JOIN LATERAL unnest(requested.file_ids) AS file(id)
+),
+valid_files AS (
+  SELECT filestore.id
+  FROM filestore
+  CROSS JOIN current_user_row
+  WHERE filestore.id IN (SELECT id FROM requested_files)
+    AND filestore.user_id = current_user_row.user_id
+    AND (
+      filestore.odate_id IS NULL
+      OR filestore.odate_id IN (SELECT id FROM own_entry)
+    )
+),
+bad_file AS (
+  SELECT 1
+  WHERE (SELECT count(*) FROM requested_files) <> (SELECT count(*) FROM valid_files)
+),
 updated AS (
   UPDATE odate
   SET
@@ -69,7 +97,26 @@ updated AS (
     AND requested.end_time > requested.start_time
     AND (requested.location_id IS NULL OR EXISTS (SELECT 1 FROM own_location))
     AND (requested.type_id IS NULL OR EXISTS (SELECT 1 FROM own_type))
+    AND NOT EXISTS (SELECT 1 FROM bad_file)
   RETURNING odate.id
+),
+synced_files AS (
+  UPDATE filestore
+  SET odate_id = CASE
+      WHEN filestore.id IN (SELECT id FROM requested_files)
+        THEN (SELECT id FROM own_entry)
+      ELSE NULL
+    END
+  FROM requested
+  WHERE requested.file_ids IS NOT NULL
+    AND EXISTS (SELECT 1 FROM updated)
+    AND NOT EXISTS (SELECT 1 FROM bad_file)
+    AND filestore.user_id = (SELECT user_id FROM current_user_row)
+    AND (
+      filestore.odate_id IN (SELECT id FROM own_entry)
+      OR filestore.id IN (SELECT id FROM valid_files)
+    )
+  RETURNING filestore.id
 )
 SELECT
   json_build_object(
@@ -86,6 +133,7 @@ SELECT
         AND NOT EXISTS (SELECT 1 FROM own_location) THEN 'bad_location'
       WHEN requested.type_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM own_type) THEN 'bad_type'
+      WHEN EXISTS (SELECT 1 FROM bad_file) THEN 'bad_file'
       WHEN EXISTS (SELECT 1 FROM updated) THEN 'updated'
       ELSE 'refused'
     END

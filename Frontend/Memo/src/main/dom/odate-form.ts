@@ -9,7 +9,9 @@
  * hands back what they hold, and where that goes is the page's business.
  */
 import konsole from "./console_log.js";
-import type {Named, Odate, OdateLocation, NewOdate, OdateType} from "./odate_api.js";
+import {UnauthenticatedError, go_to_login} from "./http.js";
+import {attachment_url, is_image_attachment, upload_odate_file} from "./odate_api.js";
+import type {Named, Odate, OdateFile, OdateLocation, NewOdate, OdateType} from "./odate_api.js";
 import type {RepeatUnit} from "./recurrence.js";
 import {load_markdown, render_markdown} from "./markdown.js";
 import {barcode_layout_css, markdown_notes_css, presentation_css} from "./presentation_css.js";
@@ -144,6 +146,49 @@ const template = `
       align-items: baseline;
       margin-bottom: 0.35rem;
     }
+    .attachments-cell {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .file-list {
+      list-style: none;
+      margin: 0 0 0.3rem 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+    .file-item {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+    }
+    .file-item img {
+      width: 2.5rem;
+      height: 2.5rem;
+      object-fit: cover;
+      border: 1px solid var(--memo-border, grey);
+      border-radius: 3px;
+    }
+    .file-name {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .file-item .link {
+      flex: 0 0 auto;
+    }
+    .attachment-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: baseline;
+    }
+    .muted {
+      opacity: 0.7;
+      font-size: 0.9rem;
+    }
     /* A control that is a word rather than a button: the same one the panels use for Rename and
        Delete, and the same one this app has always had beside the notes. */
     .link {
@@ -269,6 +314,17 @@ const template = `
       <label for="type">Type</label>
       <select id="type"></select>
     </div>
+    <div class="row">
+      <label for="files">Files</label>
+      <div class="attachments-cell">
+        <ul id="file_list" class="file-list hidden"></ul>
+        <div class="attachment-controls">
+          <button id="attach_files" type="button" class="link">Attach files</button>
+          <span id="uploading_note" class="muted hidden">Uploading…</span>
+        </div>
+        <input type="file" id="files" multiple hidden>
+      </div>
+    </div>
     <div id="duplicate_panel" class="duplicate hidden">
       <label for="duplicate_count">Copies</label>
       <input type="number" id="duplicate_count" min="1" max="366" step="1" value="2">
@@ -301,6 +357,12 @@ export class OdateForm extends HTMLElement {
   private duplicating = false;
   private places: OdateLocation[] = [];
   private types: OdateType[] = [];
+  /// The files the entry will carry when it is saved. New uploads land here after they finish.
+  private attachments: OdateFile[] = [];
+  private uploading = 0;
+  /// Bumped whenever the attachments are replaced, so an upload that finishes after the form
+  /// closed or moved to another entry does not attach itself to the wrong one.
+  private attachments_generation = 0;
   /// True while closing, so that the focus going back to the trigger is not read as the reader
   /// opening the form again.
   private returning_focus = false;
@@ -330,6 +392,17 @@ export class OdateForm extends HTMLElement {
     });
     this.$["duplicate_confirm"].addEventListener("click", () => this.duplicate());
     this.$["end"].addEventListener("focus", () => this.fill_end_from_start());
+    this.$["attach_files"].addEventListener("click", () => {
+      if (this.saving) return;
+      (this.$["files"] as HTMLInputElement).click();
+    });
+    this.$["files"].addEventListener("change", () => {
+      const input = this.$["files"] as HTMLInputElement;
+      const files = Array.from(input.files ?? []);
+      // Clearing lets the same file be chosen again after removing it from the list.
+      input.value = "";
+      if (files.length > 0) void this.upload_files(files);
+    });
     this.$["entry_form"].addEventListener("submit", event => {
       event.preventDefault(); // a submit event does not stop the native GET by itself
       this.submit();
@@ -354,6 +427,7 @@ export class OdateForm extends HTMLElement {
     if (entry === null) {
       this.entry = null;
       this.open_for_new = false;
+      this.set_attachments([]);
     } else {
       this.entry = entry;
       this.open_for_new = false;
@@ -405,6 +479,7 @@ export class OdateForm extends HTMLElement {
     this.entry = null;
     this.previewing = false;
     this.duplicating = false;
+    this.set_attachments([]);
     this.show_status("");
     this.draw_selects();
     this.draw();
@@ -427,6 +502,7 @@ export class OdateForm extends HTMLElement {
     this.entry = null;
     this.previewing = false;
     this.duplicating = false;
+    this.set_attachments([]);
     this.show_status("");
     this.draw();
 
@@ -452,6 +528,7 @@ export class OdateForm extends HTMLElement {
     (this.$["what"] as HTMLInputElement).value = "";
     (this.$["notes"] as HTMLTextAreaElement).value = "";
     this.previewing = false;
+    this.set_attachments([]);
     this.draw();
     this.$["start"].focus();
   }
@@ -462,10 +539,49 @@ export class OdateForm extends HTMLElement {
     (this.$["what"] as HTMLInputElement).value = entry.description ?? "";
     (this.$["notes"] as HTMLTextAreaElement).value = entry.memo_text ?? "";
     this.previewing = false;
+    this.set_attachments(entry.files ?? []);
     this.draw_selects();
     (this.$["where"] as HTMLSelectElement).value =
       entry.location === null ? "" : `${entry.location.id}`;
     (this.$["type"] as HTMLSelectElement).value = entry.type === null ? "" : `${entry.type.id}`;
+  }
+
+  private set_attachments(files: OdateFile[]): void {
+    this.attachments = files.slice();
+    this.attachments_generation++;
+    this.uploading = 0;
+    const input = this.$["files"] as HTMLInputElement | undefined;
+    if (input) input.value = "";
+  }
+
+  private async upload_files(files: File[]): Promise<void> {
+    const generation = this.attachments_generation;
+    this.uploading += files.length;
+    this.draw();
+    for (const file of files) {
+      if (this.attachments_generation !== generation) return;
+      try {
+        const uploaded = await upload_odate_file(file);
+        if (this.attachments_generation === generation) {
+          this.attachments.push(uploaded);
+        }
+      } catch (e) {
+        if (this.attachments_generation !== generation) return;
+        if (e instanceof UnauthenticatedError) {
+          this.uploading = 0;
+          this.draw();
+          go_to_login();
+          return;
+        }
+        konsole.error(`Failed to upload ${file.name}`, e);
+        this.show_status(`Could not upload “${file.name}”.`, true);
+      } finally {
+        if (this.attachments_generation === generation) {
+          this.uploading = Math.max(0, this.uploading - 1);
+          this.draw();
+        }
+      }
+    }
   }
 
   /**
@@ -515,6 +631,11 @@ export class OdateForm extends HTMLElement {
     if (notes !== "") entry.memo_text = notes;
     if (where) entry.location_id = where;
     if (type) entry.type = type;
+    // A saved entry always sends its attachment list, even when empty, because an empty array
+    // removes files that are no longer there. A new entry with no files omits the field.
+    if (this.entry !== null || this.attachments.length > 0) {
+      entry.files = this.attachments.map(file => file.id);
+    }
     return entry;
   }
 
@@ -559,12 +680,16 @@ export class OdateForm extends HTMLElement {
     const unit = (this.$["duplicate_unit"] as HTMLSelectElement).value as RepeatUnit;
     if (unit !== "day" && unit !== "week" && unit !== "biweekly" && unit !== "month") return;
 
+    // Copies do not inherit attachments: the files belong to this entry, and a copy has none.
+    const copy: NewOdate = {...entry};
+    delete copy.files;
+
     this.duplicating = false;
     this.show_status("");
     this.draw();
     this.dispatchEvent(
       new CustomEvent<DuplicateRequest>("entry-duplicate", {
-        detail: {id: this.entry.id, entry, count, unit},
+        detail: {id: this.entry.id, entry: copy, count, unit},
         bubbles: true,
         composed: true,
       })
@@ -616,12 +741,15 @@ export class OdateForm extends HTMLElement {
     editing.textContent = this.entry?.description || "this entry";
 
     const save = this.$["save"] as HTMLButtonElement;
-    save.textContent = this.saving ? "Saving…" : this.entry === null ? "Add entry" : "Save";
-    save.disabled = this.saving;
+    save.textContent =
+      this.saving ? "Saving…" : this.uploading > 0 ? "Uploading…" : this.entry === null ? "Add entry" : "Save";
+    save.disabled = this.saving || this.uploading > 0;
     (this.$["cancel"] as HTMLButtonElement).disabled = this.saving;
     for (const id of ["start", "end", "what", "notes", "where", "type"]) {
       (this.$[id] as HTMLInputElement).disabled = this.saving;
     }
+    (this.$["attach_files"] as HTMLButtonElement).disabled = this.saving;
+    (this.$["files"] as HTMLInputElement).disabled = this.saving;
 
     // Duplicating is about an entry that exists; there is nothing to copy while adding one.
     const duplicate = this.$["duplicate"] as HTMLButtonElement;
@@ -644,6 +772,42 @@ export class OdateForm extends HTMLElement {
     notes.classList.toggle("hidden", this.previewing);
     preview.classList.toggle("hidden", !this.previewing);
     if (this.previewing) this.draw_preview(preview);
+
+    this.draw_files();
+  }
+
+  private draw_files(): void {
+    const list = this.$["file_list"];
+    list.replaceChildren(...this.attachments.map(file => this.draw_file_item(file)));
+    list.classList.toggle("hidden", this.attachments.length === 0);
+    this.$["uploading_note"].classList.toggle("hidden", this.uploading === 0);
+  }
+
+  private draw_file_item(file: OdateFile): HTMLLIElement {
+    const item = document.createElement("li");
+    item.className = "file-item";
+    if (is_image_attachment(file)) {
+      const picture = document.createElement("img");
+      picture.src = attachment_url(file);
+      picture.alt = "";
+      item.append(picture);
+    }
+    const name = document.createElement("span");
+    name.className = "file-name";
+    name.textContent = file.filename ?? "file";
+    item.append(name);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "link";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove ${file.filename ?? "file"}`);
+    remove.disabled = this.saving;
+    remove.addEventListener("click", () => {
+      this.attachments = this.attachments.filter(other => other.id !== file.id);
+      this.draw();
+    });
+    item.append(remove);
+    return item;
   }
 
   private draw_preview(preview: HTMLElement): void {

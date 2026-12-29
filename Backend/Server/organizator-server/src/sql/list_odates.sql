@@ -76,6 +76,21 @@ SELECT
                 AND odate.end_time > (SELECT now_ms FROM requested),
               'description', odate.description,
               'memo_text', odate.memo_text,
+              -- The files attached to the entry. A scalar subquery rather than a join, because a
+              -- join would drop entries with no files or multiply them by their files; COALESCE
+              -- because json_agg over no rows is NULL.
+              'files', COALESCE(
+                (
+                  SELECT json_agg(
+                    json_build_object('id', file.id, 'filename', file.filename)
+                    ORDER BY file.uploaded_on NULLS LAST, file.id
+                  )
+                  FROM filestore AS file
+                  WHERE file.odate_id = odate.id
+                    AND file.user_id = odate.user_id
+                ),
+                '[]'::JSON
+              ),
               -- The names come along so the screen can render an entry without a second call;
               -- null when the entry has no location, which the column allows.
               --

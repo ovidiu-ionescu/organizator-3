@@ -23,6 +23,15 @@ describe("the entry form", () => {
     location: { id: 3, name: "Office", latitude: 44.4268, longitude: 26.1025 },
     type: { id: 4, name: "Meeting" },
   };
+  const PHOTO_ID = "11111111-1111-4111-8111-111111111111";
+  const PDF_ID = "22222222-2222-4222-8222-222222222222";
+  const ENTRY_WITH_FILES: Odate = {
+    ...ENTRY,
+    files: [
+      { id: PHOTO_ID, filename: "photo.PNG" },
+      { id: PDF_ID, filename: "letter.pdf" },
+    ],
+  };
 
   beforeEach(() => {
     document.body.innerHTML = "<odate-form></odate-form>";
@@ -32,6 +41,7 @@ describe("the entry form", () => {
 
   afterEach(() => {
     document.body.innerHTML = "";
+    vi.unstubAllGlobals();
   });
 
   it("should open on the button and close on Cancel", () => {
@@ -222,6 +232,110 @@ describe("the entry form", () => {
     });
     // The row of choices closes once it has handed the request over.
     expect(shadow.querySelector("#duplicate_panel")!.classList.contains("hidden")).to.equal(true);
+  });
+
+  it("should show the entry's files, send their ids, and let one be removed", () => {
+    const seen: { id: number | null; entry: NewOdate }[] = [];
+    form.addEventListener("entry-submit", event =>
+      seen.push((event as CustomEvent<{ id: number | null; entry: NewOdate }>).detail)
+    );
+
+    form.editing = ENTRY_WITH_FILES;
+    expect(shadow.querySelectorAll("#file_list .file-item").length).to.equal(2);
+    expect(shadow.querySelector("#file_list img")?.getAttribute("src")).to.equal(
+      `/files/${PHOTO_ID}.PNG`
+    );
+    expect(shadow.querySelector("#file_list")!.textContent).to.contain("letter.pdf");
+
+    shadow.querySelector<HTMLButtonElement>('button[aria-label="Remove letter.pdf"]')!.click();
+    expect(shadow.querySelectorAll("#file_list .file-item").length).to.equal(1);
+    expect(shadow.querySelector("#file_list")!.textContent).to.not.contain("letter.pdf");
+
+    shadow.querySelector("form")!.dispatchEvent(new Event("submit", {cancelable: true, bubbles: true}));
+    expect(seen[0].entry.files).to.deep.equal([PHOTO_ID]);
+  });
+
+  it("should send an empty file list when every attachment is removed from a saved entry", () => {
+    const seen: { id: number | null; entry: NewOdate }[] = [];
+    form.addEventListener("entry-submit", event =>
+      seen.push((event as CustomEvent<{ id: number | null; entry: NewOdate }>).detail)
+    );
+
+    form.editing = ENTRY_WITH_FILES;
+    shadow.querySelector<HTMLButtonElement>('button[aria-label="Remove photo.PNG"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('button[aria-label="Remove letter.pdf"]')!.click();
+    shadow.querySelector("form")!.dispatchEvent(new Event("submit", {cancelable: true, bubbles: true}));
+
+    expect(seen[0].entry.files).to.deep.equal([]);
+  });
+
+  it("should not hand a duplicate the entry's files", () => {
+    const seen: DuplicateRequest[] = [];
+    form.addEventListener("entry-duplicate", event =>
+      seen.push((event as CustomEvent<DuplicateRequest>).detail)
+    );
+
+    form.editing = ENTRY_WITH_FILES;
+    shadow.querySelector<HTMLButtonElement>("#duplicate")!.click();
+    shadow.querySelector<HTMLButtonElement>("#duplicate_confirm")!.click();
+
+    expect(seen.length).to.equal(1);
+    expect(seen[0].entry).to.not.have.property("files");
+    // The original entry still shows its files in the open form.
+    expect(shadow.querySelectorAll("#file_list .file-item").length).to.equal(2);
+  });
+
+  it("should upload a chosen file and attach it when the entry is saved", async () => {
+    const id = "33333333-3333-4333-8333-333333333333";
+    vi.stubGlobal("fetch", async () =>
+      new Response(
+        JSON.stringify({
+          file: { id, filename: `${id}.png`, original_filename: "photo.png" },
+          requester: { id: 1, name: "alice" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    const seen: { id: number | null; entry: NewOdate }[] = [];
+    form.addEventListener("entry-submit", event =>
+      seen.push((event as CustomEvent<{ id: number | null; entry: NewOdate }>).detail)
+    );
+
+    open();
+    field("start").value = "2026-03-05T09:30";
+    field("end").value = "2026-03-05T10:30";
+    const input = shadow.querySelector<HTMLInputElement>("#files")!;
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["picture"], "photo.png", {type: "image/png"}));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change"));
+
+    await vi.waitFor(() => expect(shadow.querySelectorAll("#file_list .file-item").length).to.equal(1));
+    expect(shadow.querySelector("#file_list")!.textContent).to.contain("photo.png");
+    expect(shadow.querySelector("#file_list img")?.getAttribute("src")).to.equal(`/files/${id}.png`);
+    expect(shadow.querySelector<HTMLButtonElement>("#save")!.disabled).to.equal(false);
+
+    shadow.querySelector("form")!.dispatchEvent(new Event("submit", {cancelable: true, bubbles: true}));
+    expect(seen[0].entry.files).to.deep.equal([id]);
+  });
+
+  it("should say when a file could not be uploaded and let the entry be saved without it", async () => {
+    vi.stubGlobal("fetch", async () => new Response("nope", {status: 500}));
+    open();
+    field("start").value = "2026-03-05T09:30";
+    field("end").value = "2026-03-05T10:30";
+    const input = shadow.querySelector<HTMLInputElement>("#files")!;
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["text"], "letter.pdf", {type: "application/pdf"}));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change"));
+
+    await vi.waitFor(() =>
+      expect(shadow.querySelector("#form_status")!.textContent).to.contain("Could not upload “letter.pdf”.")
+    );
+    expect(shadow.querySelector("#form_status")!.classList.contains("error")).to.equal(true);
+    expect(shadow.querySelectorAll("#file_list .file-item").length).to.equal(0);
+    expect(shadow.querySelector<HTMLButtonElement>("#save")!.disabled).to.equal(false);
   });
 
   it("should put what happened under its buttons, where the reader asked for it", () => {

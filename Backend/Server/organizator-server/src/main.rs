@@ -824,6 +824,10 @@ struct OdateForm {
     /// The column is called `type`, which is why the field is renamed rather than named.
     #[serde(default, rename = "type")]
     odate_type: Option<i32>,
+    /// Files to attach, as filestore ids. Absent leaves a saved entry's attachments untouched;
+    /// an empty array removes them all. On create, absent or empty attaches none.
+    #[serde(default)]
+    files: Option<Vec<Uuid>>,
 }
 
 #[derive(serde::Deserialize, Debug, Clone, ToSchema)]
@@ -1830,6 +1834,7 @@ async fn update_odate(
             &form.memo_text,
             &form.location_id,
             &form.odate_type,
+            &form.files,
         ],
     )
     .await?;
@@ -1853,6 +1858,10 @@ async fn update_odate(
             "bad_type" => refused(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "No such date type of yours".to_string(),
+            ),
+            "bad_file" => refused(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "A file is not yours or is already attached to another entry".to_string(),
             ),
             _ => refused(StatusCode::BAD_REQUEST, "Could not change the entry".to_string()),
         });
@@ -2002,6 +2011,7 @@ async fn create_odate(
             &form.memo_text,
             &form.location_id,
             &form.odate_type,
+            &form.files,
         ],
     )
     .await?;
@@ -2024,6 +2034,10 @@ async fn create_odate(
             "bad_type" => refused(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "No such date type of yours".to_string(),
+            ),
+            "bad_file" => refused(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "A file is not yours or is already attached to another entry".to_string(),
             ),
             _ => refused(
                 StatusCode::BAD_REQUEST,
@@ -2390,6 +2404,7 @@ pub async fn upload_handler(
     );
     build_json_response((
         UploadResponse {
+            id: uuid,
             filename: saved_as,
             original_filename,
         },
