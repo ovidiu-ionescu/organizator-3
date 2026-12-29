@@ -1,3 +1,10 @@
+organizator (0.1.90) UNRELEASED; urgency=medium
+
+  * bugfix: pressing the show sharing status again clears the status
+  * added a button in memo to go back to memo search
+
+ -- Ovidiu Ionescu <ovidiu@ionescu.net>  Tue, 29 Dec 2026 15:09:10 +0100
+
 organizator (0.1.89) UNRELEASED; urgency=medium
 
   * added graph for interconnected memos

@@ -350,6 +350,7 @@ const template = `
     
     <div id="container">
       <nav id="toolbar">
+        <img-inline-svg id="memo_list_button" src="/images/ic_search_48px.svg" title="search memos"></img-inline-svg>
         <img-inline-svg id="password_button" src="/images/vpn_key-white-48dp.svg" title="password"></img-inline-svg>
         <img-inline-svg id="encryption_button" src="/images/ic_lock_open_48px.svg" title="memo is not encrypted"></img-inline-svg>
         <img-inline-svg id="edit_button" src="/images/ic_create_48px.svg" title="toggle edit/view"></img-inline-svg>
@@ -499,6 +500,11 @@ export class MemoEditor extends HTMLElement {
     this._show_history_button();
     this._show_memo_id();
     this._update_encryption_button();
+
+    this.$.memo_list_button.addEventListener("click", () => {
+      // Straight to the memo list/search page, whatever path of links led to this memo.
+      events.navigate("/memo/");
+    });
 
     // show the password dialog
     this.$.password_button.addEventListener("click", async () => {
@@ -1171,6 +1177,8 @@ export class MemoEditor extends HTMLElement {
   async set_memo(memo: Memo, from_local: boolean) {
     konsole.log("Activating memo in editor", memo.id);
 
+    // A status line belongs to the memo that was open when it was written.
+    this.$.status.innerText = "";
     await this.save_local_only({ type: "set_memo" });
 
     this._memoId = memo.id;
@@ -1227,6 +1235,7 @@ export class MemoEditor extends HTMLElement {
    */
   show_status(text: string) {
     konsole.log("Display status in editor", text);
+    this.$.status.innerText = "";
     this._memoId = undefined;
     this._show_memo_id();
     this._memogroup = undefined;
@@ -1353,6 +1362,9 @@ export class MemoEditor extends HTMLElement {
     this.$.sharing_button.style.color = "";
     this.$.presentation.querySelector("#explicit_permissions")?.remove();
     this.$.presentation.querySelector(`#${MEMO_GRAPH_ID}`)?.remove();
+    if (this.$.status.innerText === "This memo is not shared.") {
+      this.$.status.innerText = "";
+    }
   }
 
   /// Build and insert the memo link graph above the memo. Memos the server has but this device
@@ -1430,6 +1442,8 @@ export class MemoEditor extends HTMLElement {
   }
 
   async _show_sharing() {
+    // Opening this panel replaces whatever the last action said in the status line.
+    this.$.status.innerText = "";
     const DIVID = "explicit_permissions";
     const perm_div = this.$.presentation.querySelector(`#${DIVID}`);
     if (perm_div || this.$.presentation.querySelector(`#${MEMO_GRAPH_ID}`)) {

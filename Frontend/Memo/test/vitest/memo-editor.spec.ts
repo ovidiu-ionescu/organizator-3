@@ -154,6 +154,24 @@ describe("The memo editor", () => {
     expect(button?.style.display).to.equal("none");
   });
 
+  it("should return straight to the memo search list from the toolbar", () => {
+    stub_the_server();
+    const editor = make_editor();
+    const button = editor.shadowRoot?.querySelector<HTMLElement>("#memo_list_button");
+    expect(button).not.to.be.null;
+    expect(button?.getAttribute("src")).to.equal("/images/ic_search_48px.svg");
+
+    let went: string | undefined;
+    const listener = (event: CustomEvent<string>) => {
+      went = event.detail;
+    };
+    raspandac.on("navigate", listener);
+    button?.click();
+    raspandac.removeEventListener("navigate", listener);
+
+    expect(went).to.equal("/memo/");
+  });
+
   it("should open a memo neutral, and turn orange once an edit is written", async () => {
     stub_the_server();
     await cache_a_memo(4);
@@ -824,12 +842,13 @@ describe("The memo editor", () => {
     expect(button.style.color).to.be.equal("");
     expect(editor.shadowRoot?.querySelector("#explicit_permissions")).to.be.null;
 
-    // A memo group with no permissions granted is no sharing either.
-    editor.shadowRoot?.querySelector("#status")?.replaceChildren();
+    // A memo group with no permissions granted is no sharing either. Opening another memo
+    // clears the previous memo's status message first.
     await editor.set_memo(
       { id: 45, text: "# a memo", timestamp: 100, memogroup: { id: 20, name: "Friends" } },
       true
     );
+    expect(status(editor)).not.to.contain("not shared");
     button.click();
     await vi.waitFor(() => expect(status(editor)).to.contain("not shared"));
     expect(button.style.color).to.be.equal("");
@@ -941,9 +960,11 @@ describe("The memo editor", () => {
     raspandac.removeEventListener("navigate", listener);
     expect(navigations).to.deep.equal([`/memo/${target_id}`]);
 
-    // The second press closes the graph together with the sharing panel.
+    // The second press closes the graph together with the sharing panel and its status message.
+    expect(editor.shadowRoot?.querySelector("#status")?.textContent).to.contain("not shared");
     button.click();
     expect(presentation.querySelector("#memo_link_graph")).to.be.null;
+    expect(editor.shadowRoot?.querySelector("#status")?.textContent).to.equal("");
   });
 
   it("should not copy a placeholder link for a memo that has not reached the server", () => {

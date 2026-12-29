@@ -75,6 +75,7 @@ export const PWA_EXTRA_PRECACHE: string[] = [
   '/images/pwa-icon-green-192.png',
   '/images/pwa-icon-green-512.png',
   // memo-editor.ts, the toolbar and the edit toolbar
+  '/images/ic_search_48px.svg',
   '/images/vpn_key-white-48dp.svg',
   '/images/ic_lock_open_48px.svg',
   '/images/ic_lock_48px.svg',
