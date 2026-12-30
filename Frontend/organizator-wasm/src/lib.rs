@@ -105,6 +105,11 @@ pub fn memo_graph_svg(
   graph::memo_graph_svg_from_json_for_memo(memos_json, origin.as_deref(), current_id)
 }
 
+#[wasm_bindgen]
+pub fn memo_links_graph_svg(memos_json: &str, origin: Option<String>) -> String {
+  graph::memo_links_graph_svg_from_json(memos_json, origin.as_deref())
+}
+
 
 #[cfg(test)]
 mod tests {

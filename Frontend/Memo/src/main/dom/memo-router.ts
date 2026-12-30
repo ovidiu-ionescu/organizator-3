@@ -18,8 +18,18 @@ import {has_all_tags, parse_search} from "./memo_tags.js";
 import {failure_message, fold} from "./util.js";
 import {ask_confirmation} from "./confirm.js";
 import {go_to_login} from "./http.js";
+// @ts-ignore
+import {memo_links_graph_svg} from "../pkg/organizator_wasm.js";
+import {wasm_ready} from "./wasm.js";
 
 const local_prefixes = ["/memo/", "/journal"];
+const MEMO_LIST_GRAPH_ID = "memo_links_graph";
+
+interface MemoGraphEntry {
+  id: number;
+  text: string;
+  title?: string;
+}
 const routerInterceptor = (evt) => {
   // konsole.log('Router interceptor, got event', evt);
   // check if we are trying to navigate via a href
@@ -261,6 +271,15 @@ let titles_from_server: MemoTitle[] = [];
 /// to open is somewhere else.
 let search_hits: MemoTitle[] | undefined = undefined;
 
+/// The criteria the hits above were produced from, so the graph button can use them again
+/// without asking the server a second time when nothing has changed in the box.
+let search_criteria: string | undefined = undefined;
+
+/// What the titles page's link graph is currently showing for, and a token that makes a slower
+/// graph request drop its answer when a newer one has been started.
+let graph_shown_for: string | undefined = undefined;
+let graph_request = 0;
+
 /**
  * Mark the memos this device knows are not on the server yet: new ones, and ones edited here
  * since they were last fetched.
@@ -420,6 +439,7 @@ async function loadMemoTitles(force_reload?: boolean) {
     list_is_local = false;
     // The whole list is what is about to be drawn, whatever was searched for before.
     search_hits = undefined;
+    search_criteria = undefined;
     show_list_info("Memos from the server");
     // The server's answer says nothing about the memos edited here since they were fetched;
     // the cache does, and its markers win.
@@ -447,6 +467,7 @@ async function loadMemoTitles(force_reload?: boolean) {
   }
   list_is_local = true;
   search_hits = undefined;
+  search_criteria = undefined;
   konsole.log("Get all memos from indexedDB");
   displayMemoTitles(await db.get_all_memos(), false, false);
 }
@@ -534,11 +555,168 @@ raspandac.on("memoDeleted", (evt: CustomEvent) => {
   }
 });
 
+/// Take the titles page's link graph away and invalidate any graph still being built.
+const hide_memo_graph = (): void => {
+  graph_request++;
+  graph_shown_for = undefined;
+  const panel = document.getElementById(MEMO_LIST_GRAPH_ID);
+  if (panel !== null) {
+    panel.hidden = true;
+    panel.replaceChildren();
+  }
+  document.getElementById("graph_button")?.setAttribute("aria-expanded", "false");
+};
+
+/// The memo id behind a clicked graph node, using the same id the wasm graph writes.
+const memo_id_from_graph_target = (target: EventTarget | null): number | null => {
+  const element =
+    target instanceof Element
+      ? target.closest("[data-memo-id], g[id^='memo-']")
+      : null;
+  if (element === null) return null;
+  let id_text = element.getAttribute("data-memo-id");
+  if (!id_text && element.tagName.toLowerCase() === "g") {
+    const id = element.getAttribute("id") ?? "";
+    if (id.startsWith("memo-")) id_text = id.slice("memo-".length);
+  }
+  if (id_text === null || id_text === "") return null;
+  const memo_id = Number(id_text);
+  return Number.isInteger(memo_id) ? memo_id : null;
+};
+
+/// Open the memo whose node was clicked in the search screen's graph.
+const wire_graph_panel = (panel: HTMLElement): void => {
+  if (panel.dataset.graphWired === "true") return;
+  panel.dataset.graphWired = "true";
+  const open_node = (target: EventTarget | null): boolean => {
+    const memo_id = memo_id_from_graph_target(target);
+    if (memo_id === null) return false;
+    raspandac.emit("navigate", `/memo/${memo_id}`);
+    return true;
+  };
+  panel.addEventListener("click", (event) => {
+    open_node(event.target);
+  });
+  panel.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (open_node(event.target)) event.preventDefault();
+  });
+};
+
+/// The hits the graph should be limited to when there is a search in the box.
+const lookup_search_hits = async (criteria: string): Promise<MemoTitle[]> => {
+  if (search_hits !== undefined && search_criteria?.trim() === criteria) return search_hits;
+  if (list_is_local) return search_local_memos(criteria);
+  const responseJson: MemoTitleListDTO = await server_comm.search_memos(criteria);
+  return responseJson.memos.map(mt => memo_title_dto_to_memo_title(mt, responseJson.requester.id));
+};
+
+/// The memo texts the link graph is built from: all memos with no search criteria, or only the
+/// memos the search returned when there is one. Missing bodies are fetched first, as the editor's
+/// graph does, so links can be found from memos that were never opened on this device.
+const graph_entries_for = async (criteria: string): Promise<MemoGraphEntry[]> => {
+  if (criteria === "") {
+    if (!list_is_local) {
+      try {
+        await server_comm.cache_missing_memos();
+      } catch (e) {
+        if (e instanceof server_comm.UnauthenticatedError) throw e;
+        konsole.error("Could not fetch the memos missing from the cache for the link graph", e);
+      }
+    }
+    return (await db.cached_memos()).map((memo) => ({
+      id: memo.id,
+      text: memo.local?.text ?? "",
+    }));
+  }
+
+  const hits = await lookup_search_hits(criteria);
+  if (!list_is_local) {
+    try {
+      await server_comm.cache_missing_memos_of(hits);
+    } catch (e) {
+      if (e instanceof server_comm.UnauthenticatedError) throw e;
+      konsole.error("Could not fetch the search hits missing from the cache for the link graph", e);
+    }
+  }
+  const cached_by_id = new Map((await db.cached_memos()).map((memo) => [memo.id, memo]));
+  return hits.map((hit) => {
+    const text = cached_by_id.get(hit.id)?.local?.text ?? "";
+    // A memo whose body could not be fetched still has a title and can be the far end of a link;
+    // when the body is here, the graph takes the title from it rather than from the stale hit.
+    return text === "" ? {id: hit.id, title: hit.title, text} : {id: hit.id, text};
+  });
+};
+
+/**
+ * Show or hide the memo links graph on the titles page.
+ *
+ * With an empty search box the graph covers every memo; with criteria in the box it covers only
+ * the memos the search returned. One-node components are left out by the wasm graph, so a box
+ * with no links never shows an empty or single-box diagram and a second press closes it.
+ */
+export async function toggleMemoGraph(): Promise<void> {
+  const panel = document.getElementById(MEMO_LIST_GRAPH_ID);
+  const button = document.getElementById("graph_button");
+  if (panel === null || button === null) return;
+
+  const input = document.getElementById("searchCriteria") as HTMLInputElement | null;
+  const criteria = (input?.value ?? "").trim();
+  if (!panel.hidden && graph_shown_for === criteria) {
+    hide_memo_graph();
+    return;
+  }
+
+  wire_graph_panel(panel);
+  graph_shown_for = undefined;
+  panel.hidden = true;
+  panel.replaceChildren();
+  button.setAttribute("aria-expanded", "false");
+  const request = ++graph_request;
+
+  let entries: MemoGraphEntry[];
+  try {
+    entries = await graph_entries_for(criteria);
+  } catch (e) {
+    if (e instanceof server_comm.UnauthenticatedError) {
+      go_to_login();
+      return;
+    }
+    konsole.error("Could not build the memo link graph", e);
+    if (request === graph_request) hide_memo_graph();
+    return;
+  }
+  if (request !== graph_request) return;
+
+  let svg: string;
+  try {
+    await wasm_ready();
+    svg = memo_links_graph_svg(JSON.stringify(entries), window.location.origin);
+  } catch (e) {
+    konsole.error("Could not generate the memo link graph", e);
+    if (request === graph_request) hide_memo_graph();
+    return;
+  }
+  if (request !== graph_request) return;
+
+  const holder = document.createElement("div");
+  holder.innerHTML = svg;
+  if (holder.querySelectorAll("g.node").length < 2) {
+    hide_memo_graph();
+    return;
+  }
+  panel.replaceChildren(...Array.from(holder.childNodes));
+  panel.hidden = false;
+  graph_shown_for = criteria;
+  button.setAttribute("aria-expanded", "true");
+}
+
 /**
  * Do a search on the server. If no criteria is present just fetch all titles
  */
 export async function searchMemos() {
   const criteria = (<HTMLInputElement>document.getElementById("searchCriteria")).value;
+  hide_memo_graph();
   if (!criteria) {
     konsole.log("No criteria supplied, just fetch everything");
     return loadMemoTitles(true);
@@ -547,6 +725,7 @@ export async function searchMemos() {
   // Whatever this turns out to be — a search, or one of the commands below — the list that is on
   // screen now is not the result of a search that was run before it.
   search_hits = undefined;
+  search_criteria = undefined;
 
   switch (criteria) {
     case "$$$drop local cache": {
@@ -636,6 +815,7 @@ export async function searchMemos() {
   if (list_is_local) {
     const hits = await search_local_memos(criteria);
     search_hits = hits;
+    search_criteria = criteria;
     displayMemoTitles(hits, true, false);
     return;
   }
@@ -644,6 +824,7 @@ export async function searchMemos() {
     const responseJson: MemoTitleListDTO = await server_comm.search_memos(criteria);
     const hits = responseJson.memos.map(mt => memo_title_dto_to_memo_title(mt, responseJson.requester.id))
     search_hits = hits;
+    search_criteria = criteria;
     displayMemoTitles(hits, true, false);
     //console.log(responseJson);
   } catch (e) {

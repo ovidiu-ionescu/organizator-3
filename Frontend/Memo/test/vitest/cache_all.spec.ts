@@ -131,6 +131,30 @@ describe("Caching every memo from the server", () => {
     expect((await db.read_memo(7011))?.text).to.contain("its body");
   });
 
+  it("should fetch only the missing memos among a chosen list", async () => {
+    await seed({
+      id: 7020,
+      local: { id: 7020, text: "cached here" },
+      server: { id: 7020, text: "cached here" },
+    });
+    const asked: number[] = [];
+    stub_server([7020, 7021, 7022], (id) => {
+      asked.push(id);
+      return memo_reply(id, "\nits body", 1);
+    });
+
+    const result = await server_comm.cache_missing_memos_of([
+      { id: 7020 },
+      { id: 7021 },
+      { id: -5 },
+    ]);
+
+    expect(asked).to.deep.equal([7021]);
+    expect(result.cached).to.equal(1);
+    expect(result.total).to.equal(1);
+    expect((await db.read_memo(7021))?.text).to.contain("its body");
+  });
+
   it("should fetch several memos at once, but not all of them", async () => {
     // Every memo takes 50 ms to answer. Twelve of them one after another is 600 ms; several at a
     // time is a fraction of that, which is the whole point of the change.

@@ -417,7 +417,7 @@ export const SIMULTANEOUS_FETCHES = 6;
  * gone stops the run because none of the others can be fetched either.
  */
 const cache_memos = async (
-  memos: MemoTitleDTO[],
+  memos: Array<{id: number}>,
   on_progress?: (done: number, total: number) => void
 ): Promise<CacheAllResult> => {
   const failures: string[] = [];
@@ -486,8 +486,22 @@ export const cache_missing_memos = async (
   on_progress?: (done: number, total: number) => void
 ): Promise<CacheAllResult> => {
   const { memos } = await read_memo_titles();
+  return cache_missing_memos_of(memos, on_progress);
+};
+
+/**
+ * Fetch the memos among the given list that are not in this device's cache.
+ *
+ * A search's link graph only looks at the memos the search returned, so it asks for the missing
+ * bodies of those and not of the whole library. New memos written here have negative ids and
+ * are already in the cache; they are never fetched from the server.
+ */
+export const cache_missing_memos_of = async (
+  memos: Array<{id: number}>,
+  on_progress?: (done: number, total: number) => void
+): Promise<CacheAllResult> => {
   const cached_ids = new Set((await db.cached_memos()).map((memo) => memo.id));
-  const missing = memos.filter((memo) => !cached_ids.has(memo.id));
+  const missing = memos.filter((memo) => memo.id > 0 && !cached_ids.has(memo.id));
   return cache_memos(missing, on_progress);
 };
 

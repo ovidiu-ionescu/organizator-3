@@ -29,6 +29,29 @@ pub fn memo_graph_svg(memos: &[GraphMemo], origin: Option<&str>) -> String {
     memo_graph_svg_for_memo(memos, origin, None)
 }
 
+/// The graph of all the memo links among the given memos, without a current memo.
+///
+/// Isolated memos and one-node components are left out: a graph of one box has nothing to say
+/// about links, so the search screen only shows graphs with two or more nodes. Returns an empty
+/// string when nothing with links is left.
+pub fn memo_links_graph_svg_from_json(input: &str, origin: Option<&str>) -> String {
+    memo_links_graph_svg(&parse_memos_json(input), origin)
+}
+
+pub fn memo_links_graph_svg(memos: &[GraphMemo], origin: Option<&str>) -> String {
+    let memos = normalize_memos(memos);
+    if memos.is_empty() {
+        return String::new();
+    }
+
+    let links = collect_links(&memos, origin);
+    let (memos, links) = keep_components_with_at_least(memos, links, 2);
+    if memos.len() < 2 {
+        return String::new();
+    }
+    render_dot_svg(&graph_to_dot(&memos, &links, None))
+}
+
 pub fn memo_graph_svg_for_memo(
     memos: &[GraphMemo],
     origin: Option<&str>,
@@ -96,6 +119,59 @@ fn restrict_to_component(
                     stack.push(neighbor);
                 }
             }
+        }
+    }
+
+    let kept_memos: Vec<GraphMemo> = memos
+        .into_iter()
+        .filter(|memo| kept_ids.contains(&memo.id))
+        .collect();
+    let kept_links: Vec<(i32, i32)> = links
+        .into_iter()
+        .filter(|(from, to)| kept_ids.contains(from) && kept_ids.contains(to))
+        .collect();
+    (kept_memos, kept_links)
+}
+
+/// Keep only the connected components with at least `min_nodes` memos.
+///
+/// The graph is drawn from directed links, but a component is found through them in either
+/// direction: a memo linking to the current one is in the same component as one it links to.
+/// Self-links do not connect a memo to another node and so cannot turn its one-node component
+/// into a two-node one.
+fn keep_components_with_at_least(
+    memos: Vec<GraphMemo>,
+    links: Vec<(i32, i32)>,
+    min_nodes: usize,
+) -> (Vec<GraphMemo>, Vec<(i32, i32)>) {
+    let mut neighbors: HashMap<i32, Vec<i32>> = HashMap::new();
+    for &(from, to) in &links {
+        if from != to {
+            neighbors.entry(from).or_default().push(to);
+            neighbors.entry(to).or_default().push(from);
+        }
+    }
+
+    let mut visited: HashSet<i32> = HashSet::new();
+    let mut kept_ids: HashSet<i32> = HashSet::new();
+    for memo in &memos {
+        if !visited.insert(memo.id) {
+            continue;
+        }
+        let mut component = Vec::new();
+        let mut stack = vec![memo.id];
+        while let Some(id) = stack.pop() {
+            component.push(id);
+            if let Some(adjacent) = neighbors.get(&id) {
+                for &neighbor in adjacent {
+                    if visited.insert(neighbor) {
+                        stack.push(neighbor);
+                    }
+                }
+            }
+        }
+        if component.len() >= min_nodes {
+            kept_ids.extend(component);
         }
     }
 
@@ -379,5 +455,38 @@ mod tests {
         assert_eq!(svg.matches("class=\"node current\"").count(), 1);
         // Both edges touching the component are kept, including the incoming one.
         assert_eq!(svg.matches("class=\"edge\"").count(), 2);
+    }
+
+    #[test]
+    fn search_graph_keeps_components_with_two_or_more_nodes() {
+        let json = r###"[
+            {"id": 1, "text": "# One\n[Two](/memo/2)"},
+            {"id": 2, "text": "# Two"},
+            {"id": 3, "text": "# Alone"},
+            {"id": 4, "text": "# Four\n[Five](/memo/5)"},
+            {"id": 5, "text": "# Five\n[Self](/memo/5)"},
+            {"id": 6, "text": "# Self only\n[Self](/memo/6)"}
+        ]"###;
+
+        let svg = memo_links_graph_svg_from_json(json, None);
+
+        assert!(svg.contains(">One</text>"));
+        assert!(svg.contains(">Two</text>"));
+        assert!(svg.contains(">Four</text>"));
+        assert!(svg.contains(">Five</text>"));
+        assert!(!svg.contains(">Alone</text>"));
+        assert!(!svg.contains(">Self only</text>"));
+        // One -> Two, Four -> Five and Five -> Self/Five.
+        assert_eq!(svg.matches("class=\"edge\"").count(), 3);
+    }
+
+    #[test]
+    fn search_graph_is_empty_when_nothing_has_a_second_node() {
+        let json = r###"[
+            {"id": 1, "text": "# Alone"},
+            {"id": 2, "text": "# Also alone\n[Self](/memo/2)"}
+        ]"###;
+
+        assert!(memo_links_graph_svg_from_json(json, None).is_empty());
     }
 }

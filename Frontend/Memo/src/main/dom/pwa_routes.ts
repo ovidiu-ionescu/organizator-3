@@ -101,8 +101,9 @@ export const PWA_EXTRA_PRECACHE: string[] = [
   // password.ts, the two buttons of the password dialog
   '/images/ic_clear_48px.svg',
   '/images/ic_done_48px.svg',
-  // memo.html, the menu button in the corner
+  // memo.html, the menu button in the corner and the search screen's graph button
   '/images/more_vert.svg',
+  '/images/ic_graph_48px.svg',
   // memo-editor.ts, the button that inserts a link to where the reader is
   '/images/ic_place_48px.svg',
   // The share target's own listener, imported by the worker. Precache is what puts its bytes

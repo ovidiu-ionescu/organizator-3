@@ -36,6 +36,7 @@
       import * as router from "./dom/memo-router.js";
       window.load_route = router.load_route;
       window.searchMemos = router.searchMemos;
+      window.toggleMemoGraph = router.toggleMemoGraph;
     </script>
     <script type="module">
       import "./dom/memo-editor.js";
@@ -131,6 +132,64 @@
       #search_button {
         vertical-align: middle;
       }
+      #graph_button {
+        display: inline-grid;
+        place-items: center;
+        width: 48px;
+        height: 48px;
+        margin-left: 4px;
+        padding: 0;
+        vertical-align: middle;
+        border: none;
+        border-radius: 4px;
+        background: none;
+        color: var(--memo-fg, white);
+        cursor: pointer;
+        box-sizing: border-box;
+      }
+      #graph_button img-inline-svg {
+        display: block;
+        width: 48px;
+        height: 48px;
+      }
+      #graph_button[aria-expanded="true"] {
+        box-shadow: inset 0 0 0 1px var(--memo-link, steelblue);
+        color: var(--memo-link, steelblue);
+      }
+      #memo_links_graph {
+        margin: 5px;
+        padding: 5px;
+        border: 1px solid var(--memo-border, grey);
+        border-radius: 4px;
+        background-color: var(--memo-bg, #1F1F1F);
+        overflow-x: auto;
+      }
+      #memo_links_graph svg {
+        display: block;
+        max-width: 100%;
+        height: auto;
+        margin: 0 auto;
+      }
+      #memo_links_graph svg g.node {
+        cursor: pointer;
+      }
+      #memo_links_graph svg g.node path,
+      #memo_links_graph svg g.node polygon {
+        fill: var(--memo-bg, #1F1F1F);
+        stroke: var(--memo-fg, white);
+      }
+      #memo_links_graph svg g.edge path {
+        stroke: var(--memo-fg, white);
+      }
+      #memo_links_graph svg g.edge polygon {
+        fill: var(--memo-fg, white);
+        stroke: var(--memo-fg, white);
+      }
+      #memo_links_graph svg text {
+        fill: var(--memo-fg, white);
+        font-family: Arial, "Liberation Sans", sans-serif;
+        font-size: 12px;
+      }
       /* The service worker's line, at the top of whichever page is showing: a new version is
          ready, or the app can now be opened with the server unreachable. Not the editor's
          #status, which belongs to the memo being edited — that one is written by show_status(),
@@ -199,9 +258,15 @@
               id="search_button"
               onclick="searchMemos()"
              alt="search">
+            <button id="graph_button" type="button" title="show memo links graph"
+              aria-label="show memo links graph" aria-controls="memo_links_graph"
+              aria-expanded="false" onclick="toggleMemoGraph()">
+              <img-inline-svg src="/images/ic_graph_48px.svg"></img-inline-svg>
+            </button>
             <span style="display:inline-block; width: 16px;">&nbsp;</span>
             <a href="/memo/new">New</a>
         </nav>
+        <div id="memo_links_graph" role="region" aria-label="Memo link graph" hidden></div>
         <!-- Where the list came from, and why, when that is worth explaining. Kept behind a
              summary because the list itself can be long enough that a standing banner costs
              more room than the message is worth. -->
