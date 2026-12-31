@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     viewBox="-41.5 -39 317 317" width="48" height="48">
+  <defs>
+    <!-- Hide connecting segments beneath the hollow node interiors. -->
+    <mask id="hide-node-interiors" maskUnits="userSpaceOnUse"
+          x="0" y="0" width="235" height="236">
+      <rect x="0" y="0" width="235" height="236" fill="#fff"/>
+      <g fill="#000" stroke="none">
+        <circle cx="111" cy="29" r="25"/>
+        <circle cx="29" cy="94" r="25"/>
+        <circle cx="205" cy="72" r="25"/>
+        <circle cx="122" cy="114" r="25"/>
+        <circle cx="49" cy="191" r="25"/>
+        <circle cx="178" cy="210" r="25"/>
+      </g>
+    </mask>
+  </defs>
+
+  <g fill="none" stroke="currentColor" stroke-width="16"
+     stroke-linecap="round" stroke-linejoin="round">
+    <g mask="url(#hide-node-interiors)">
+      <path d="
+        M 111 29 L 29 94
+        M 111 29 L 205 72
+        M 111 29 L 122 114
+        M 29 94 L 122 114
+        M 29 94 L 49 191
+        M 122 114 L 205 72
+        M 122 114 L 49 191
+        M 122 114 L 178 210
+        M 205 72 L 178 210
+        M 49 191 L 178 210
+      "/>
+    </g>
+    <circle cx="111" cy="29" r="25"/>
+    <circle cx="29" cy="94" r="25"/>
+    <circle cx="205" cy="72" r="25"/>
+    <circle cx="122" cy="114" r="25"/>
+    <circle cx="49" cy="191" r="25"/>
+    <circle cx="178" cy="210" r="25"/>
+  </g>
+</svg>

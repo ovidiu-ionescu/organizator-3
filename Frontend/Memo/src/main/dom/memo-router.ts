@@ -714,6 +714,10 @@ export async function toggleMemoGraph(): Promise<void> {
 /**
  * Do a search on the server. If no criteria is present just fetch all titles
  */
+export const newMemo = (): void => {
+  raspandac.emit("navigate", "/memo/new");
+};
+
 export async function searchMemos() {
   const criteria = (<HTMLInputElement>document.getElementById("searchCriteria")).value;
   hide_memo_graph();

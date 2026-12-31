@@ -33,6 +33,13 @@ const ENCRYPTED_PART_END = "」";
 /// The element holding the link graph shown above a memo while the sharing panel is open.
 const MEMO_GRAPH_ID = "memo_link_graph";
 
+/// The colour of a toolbar button that is switched on, matching the graph button on the search
+/// screen. The theme's link colour is used rather than a fixed value so both stay the same colour.
+const ACTIVE_TOOLBAR_COLOR = "var(--memo-link, steelblue)";
+
+/// The colour of a toolbar button whose work is still being done, before its display is ready.
+const PENDING_TOOLBAR_COLOR = "orange";
+
 const template = `
     <style>
       :host {
@@ -92,8 +99,20 @@ const template = `
            with the margins around it was tried — it is what a reading theme usually does — and it
            is not wanted here, so no variable offers it. */
       }
+      /* The graph is a box of its own while the sharing panel is open; the header's separator
+         line would be a second line above it, and the gap a margin between two boxes. */
+      #edit_meta:has(+ #presentation > #${MEMO_GRAPH_ID}) {
+        border-bottom: none;
+      }
+      #presentation:has(> #${MEMO_GRAPH_ID}) {
+        margin-top: 0;
+      }
       #${MEMO_GRAPH_ID} {
         margin: 0 0 10px 0;
+        padding: 5px;
+        border: 1px solid var(--memo-border, grey);
+        border-radius: 4px;
+        background-color: var(--memo-bg, #1F1F1F);
         overflow-x: auto;
       }
       #${MEMO_GRAPH_ID} svg {
@@ -819,7 +838,7 @@ export class MemoEditor extends HTMLElement {
     this.$.presentation.style.display = "none";
     this.$.editing.style.display = "";
     this._edit = true;
-    this.$.edit_button.style.color = "green";
+    this.$.edit_button.style.color = ACTIVE_TOOLBAR_COLOR;
     this._hide_sharing();
   }
 
@@ -1455,11 +1474,24 @@ export class MemoEditor extends HTMLElement {
     // Claim the request before awaiting anything: another click, or another memo, can start a
     // newer one and the late answers must not be drawn over it.
     const request = ++this._sharing_request;
-    void this._draw_memo_graph(request);
+    // Show progress at once — the graph and the sharing details are both still on their way —
+    // and switch to the active colour only when everything for this press has arrived.
+    this.$.sharing_button.style.color = PENDING_TOOLBAR_COLOR;
+    const graph_done = this._draw_memo_graph(request);
+    const details_done = this._show_sharing_details(request);
+    void Promise.allSettled([graph_done, details_done]).then(() => {
+      if (request !== this._sharing_request) return;
+      this.$.sharing_button.style.color = ACTIVE_TOOLBAR_COLOR;
+    });
+  }
 
+  /// The sharing permission list, or the line that says there is nothing shared to show. Runs
+  /// beside the graph so neither waits for the other; the button stays orange until both finish.
+  private async _show_sharing_details(request: number): Promise<void> {
+    const DIVID = "explicit_permissions";
     const memogroup_id = (this.$.edit_memogroup as unknown as GroupList)?.memogroup?.id;
     if (!memogroup_id) {
-      this.$.sharing_button.style.color = "";
+      // The graph may still be shown, and the button stays on until the panel is closed.
       this.$.status.innerText = "This memo is not shared.";
       return;
     }
@@ -1467,7 +1499,6 @@ export class MemoEditor extends HTMLElement {
     const permission_lines = await server_comm.get_explicit_permission(memogroup_id);
     if (request !== this._sharing_request) return;
     if (!permission_lines?.length) {
-      this.$.sharing_button.style.color = "";
       this.$.status.innerText = "This memo is not shared.";
       return;
     }
@@ -1488,7 +1519,6 @@ export class MemoEditor extends HTMLElement {
       }
       dl.appendChild(document.createElement('dd')).innerText = p.username;
     });
-    this.$.sharing_button.style.color = "green";
   }
 }
 

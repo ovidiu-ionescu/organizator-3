@@ -655,7 +655,7 @@ describe("The memo editor", () => {
     expect(source.value).to.be.equal(before);
   });
 
-  it("should turn the edit button green while editing and back when viewing", async () => {
+  it("should highlight the edit button with the active toolbar color while editing and clear it when viewing", async () => {
     stub_the_server();
     const editor = make_editor();
     await editor.set_memo({ id: 42, text: "# a memo", timestamp: 100 }, true);
@@ -664,10 +664,10 @@ describe("The memo editor", () => {
     expect(button.style.color).to.be.equal("");
 
     button.click();
-    expect(button.style.color).to.be.equal("green");
+    expect(button.style.color).to.be.equal("var(--memo-link, steelblue)");
     await vi.waitFor(() => {
       const svg = button.shadowRoot?.querySelector("svg");
-      expect(svg?.style.fill).to.be.equal("rgb(0, 128, 0)");
+      expect(svg?.style.fill).to.be.equal("rgb(70, 130, 180)");
     });
 
     button.click();
@@ -790,7 +790,7 @@ describe("The memo editor", () => {
     }
   });
 
-  it("should turn the sharing button green while the sharing panel is open", async () => {
+  it("should highlight the sharing button with the active toolbar color while the sharing panel is open", async () => {
     stub_the_server([
       {
         memo_group_id: 20,
@@ -812,14 +812,20 @@ describe("The memo editor", () => {
 
     const button = editor.shadowRoot?.querySelector("#sharing_button") as HTMLElement;
     button.click();
-    await vi.waitFor(() => expect(button.style.color).to.be.equal("green"));
+    // The button shows progress on the press itself, before anything has arrived.
+    expect(button.style.color).to.be.equal("orange");
+    await vi.waitFor(() =>
+      expect(presentation.querySelector("#explicit_permissions")?.textContent).to.contain("Friends")
+    );
     const panel = presentation.querySelector("#explicit_permissions");
-    expect(panel?.textContent).to.contain("Friends");
     expect(panel?.textContent).to.contain("Family: R");
     expect(panel?.textContent).to.contain("alice");
+    await vi.waitFor(() =>
+      expect(button.style.color).to.be.equal("var(--memo-link, steelblue)")
+    );
     await vi.waitFor(() => {
       const svg = button.shadowRoot?.querySelector("svg");
-      expect(svg?.style.fill).to.be.equal("rgb(0, 128, 0)");
+      expect(svg?.style.fill).to.be.equal("rgb(70, 130, 180)");
     });
 
     // A second press closes the panel and puts the button back to its ordinary colour.
@@ -828,7 +834,7 @@ describe("The memo editor", () => {
     expect(presentation.querySelector("#explicit_permissions")).to.be.null;
   });
 
-  it("should say a memo is not shared and stay uncoloured when it has no permissions", async () => {
+  it("should say a memo is not shared while keeping the button active, since the graph may show", async () => {
     stub_the_server();
     const status = (editor: ReturnType<typeof make_editor>) =>
       editor.shadowRoot?.querySelector("#status")?.textContent ?? "";
@@ -838,20 +844,27 @@ describe("The memo editor", () => {
     await editor.set_memo({ id: 44, text: "# a memo", timestamp: 100 }, true);
     const button = editor.shadowRoot?.querySelector("#sharing_button") as HTMLElement;
     button.click();
+    expect(button.style.color).to.be.equal("orange");
     await vi.waitFor(() => expect(status(editor)).to.contain("not shared"));
-    expect(button.style.color).to.be.equal("");
+    await vi.waitFor(() =>
+      expect(button.style.color).to.be.equal("var(--memo-link, steelblue)")
+    );
     expect(editor.shadowRoot?.querySelector("#explicit_permissions")).to.be.null;
 
     // A memo group with no permissions granted is no sharing either. Opening another memo
-    // clears the previous memo's status message first.
+    // clears the previous memo's status message and colour first.
     await editor.set_memo(
       { id: 45, text: "# a memo", timestamp: 100, memogroup: { id: 20, name: "Friends" } },
       true
     );
     expect(status(editor)).not.to.contain("not shared");
-    button.click();
-    await vi.waitFor(() => expect(status(editor)).to.contain("not shared"));
     expect(button.style.color).to.be.equal("");
+    button.click();
+    expect(button.style.color).to.be.equal("orange");
+    await vi.waitFor(() => expect(status(editor)).to.contain("not shared"));
+    await vi.waitFor(() =>
+      expect(button.style.color).to.be.equal("var(--memo-link, steelblue)")
+    );
     expect(editor.shadowRoot?.querySelector("#explicit_permissions")).to.be.null;
   });
 
@@ -926,6 +939,7 @@ describe("The memo editor", () => {
     const button = editor.shadowRoot?.querySelector("#sharing_button") as HTMLElement;
 
     button.click();
+    expect(button.style.color).to.be.equal("orange");
 
     let graph: Element | null = null;
     await vi.waitFor(() => {
@@ -934,6 +948,13 @@ describe("The memo editor", () => {
     });
     expect(fetched).to.include(target_id);
     expect(presentation.firstElementChild).to.equal(graph);
+    // The graph keeps its own full border; the header's separator line and the gap above the
+    // graph are removed so there is no double line.
+    expect(getComputedStyle(graph!).borderTopWidth).to.equal("1px");
+    expect(getComputedStyle(editor.shadowRoot?.querySelector("#edit_meta")!).borderBottomWidth).to.equal(
+      "0px"
+    );
+    expect(getComputedStyle(presentation).marginTop).to.equal("0px");
     const svg = graph!.querySelector("svg");
     expect(svg).not.to.be.null;
     expect(svg?.textContent).to.contain("Source title");
@@ -960,11 +981,17 @@ describe("The memo editor", () => {
     raspandac.removeEventListener("navigate", listener);
     expect(navigations).to.deep.equal([`/memo/${target_id}`]);
 
+    // The button is active while the graph is shown, even though the memo is not shared.
+    await vi.waitFor(() =>
+      expect(button.style.color).to.be.equal("var(--memo-link, steelblue)")
+    );
+
     // The second press closes the graph together with the sharing panel and its status message.
     expect(editor.shadowRoot?.querySelector("#status")?.textContent).to.contain("not shared");
     button.click();
     expect(presentation.querySelector("#memo_link_graph")).to.be.null;
     expect(editor.shadowRoot?.querySelector("#status")?.textContent).to.equal("");
+    expect(button.style.color).to.be.equal("");
   });
 
   it("should not copy a placeholder link for a memo that has not reached the server", () => {
